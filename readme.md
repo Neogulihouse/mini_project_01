@@ -109,6 +109,4 @@ mini_project_01/
     └── build.yaml
 ```
 # 이상거래 예시
-```
-![alt text](image.png)
-```
+![이상거래 예시](이상거래예시.png)
