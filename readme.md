@@ -6,19 +6,61 @@
     - 위험 ±20% 이상
     - 비교기준 : 전일 종가 (prev_closing_price, 한국시간 0시 기준)
     - 결과: 대시보드에 (팝업이나 메세지 형태로) 알림 표시
+- 사용 api
+    - 현재가 조회 : `GET https://api.bithumb.com/v1/ticker?markets=KRW-BTC,KRW-ETH,KRW-DOGE`
+        - 호출 주기 : 1분
+        - 파라미터 : `markets` (필수, 쉼표로 여러 종목, 최대 200개)
+        - 사용 필드
+            - `market` : 종목 코드
+            - `trade_price` : 현재가
+            - `prev_closing_price` : 전일 종가 (KST 0시 기준)
+            - `signed_change_rate` : 전일 종가 대비 변화율 (부호 포함, 0.08 = +8%) → 주의/경고/위험 판정
+            - `change` : RISE / FALL / EVEN → 급등·급락 구분
+            - `timestamp` : 조회 시각 (ms)
+        - 출처 : 빗썸 API 문서 [현재가 조회](https://apidocs.bithumb.com/reference/%ED%98%84%EC%9E%AC%EA%B0%80-%EC%A1%B0%ED%9A%8C)
 
 - 거래량의 급증시 알림
-    - 일 누적거래량의 7일 평균 대비 '+ 20%' 급등의 거래량 -> alerts 
+    - 전날(1일 전) 거래량이 그 전 7일(8일 전 ~ 2일 전) 평균 대비 '+ 20%' 이상이면 -> alerts
+    - 판정 주기 : 하루 1회 (전날이 끝난 뒤)
+- 사용 api
+    - 일(Day) 캔들 조회 : `GET https://api.bithumb.com/v1/candles/days?market=KRW-BTC&count=9`
+        - 호출 주기 : 하루 1회, 종목마다 1번 (3종목 = 3번)
+        - 파라미터 : `market` (필수, 종목 1개씩), `count` (최대 200)
+        - 사용 필드
+            - `candle_date_time_kst` : 캔들 날짜 (KST)
+            - `candle_acc_trade_volume` : 그날 누적 거래량
+        - 응답은 최신순 (9개)
+            - [0] : 오늘 (진행 중) → 사용 안 함
+            - [1] : 1일 전 → 비교 대상 (전날 거래량)
+            - [2] ~ [8] : 2일 전 ~ 8일 전 → 7일 평균
+            - 판정 : `[1]의 거래량 ÷ 7일 평균 − 1 ≥ 0.20`
+        - 출처 : 빗썸 API 문서 [일(Day) 캔들 조회](https://apidocs.bithumb.com/reference/%EC%9D%BCday-%EC%BA%94%EB%93%A4-%EC%A1%B0%ED%9A%8C)
 
 ## 접속 대응
     - terraform
     - ALB
-
+- 사용 api
+    - 빗썸 API 사용 없음 (인프라 기능)
+    - 출처 : 우리 레포 구성
+        - EKS Auto Mode, metrics-server : [devops_tf_k8s_ci / infra/08_eks.tf](https://github.com/chooiie66/devops_tf_k8s_ci/blob/main/infra/08_eks.tf)
+        - ALB : [devops_tf_k8s_cd / k8s/base/ingress.yaml](https://github.com/chooiie66/devops_tf_k8s_cd/blob/main/k8s/base/ingress.yaml)
+        - HPA (web·was 1~3개, CPU 60%) : [devops_tf_k8s_cd / k8s/base/was-hpa.yaml](https://github.com/chooiie66/devops_tf_k8s_cd/blob/main/k8s/base/was-hpa.yaml)
 ## 이상 거래 감지
 - 차단
     - 해당 종목의 7일 평균 일 거래대금 대비 1% 이상의 '사용자의 하루 누적 거래대금'의 거래가 발생하는 즉시 해당 사용자의 거래를 실시간 10분간 차단 -> alerts + blocks
+- 사용 api
+    - 일(Day) 캔들 조회 : `GET https://api.bithumb.com/v1/candles/days?market=KRW-BTC&count=8`
+        - 호출 주기 : 하루 1회 (7일 평균 기준값 생성)
+        - 파라미터 : `market` (필수, 종목 1개씩), `count` (최대 200)
+        - 사용 필드
+            - `candle_date_time_kst` : 캔들 날짜 (KST)
+            - `candle_acc_trade_price` : 그날 누적 거래 금액 → 7일 평균 일 거래대금 계산
+        - 차단 기준값 = 7일 평균 일 거래대금 × 0.01
+        - 출처 : 빗썸 API 문서 [일(Day) 캔들 조회](https://apidocs.bithumb.com/reference/%EC%9D%BCday-%EC%BA%94%EB%93%A4-%EC%A1%B0%ED%9A%8C)
+    - 사용자의 하루 누적 거래대금 : 빗썸 API 아님
+        - 출처 : 자체 DB `trades` 테이블 (더미 데이터)의 사용자별 오늘(KST 0시~) 거래 금액 합계
 
-## 폴더 구조도
+# 폴더 구조도
 ```
 mini_project_01/
 ├── readme.md                 ← 프로젝트 소개, 기능 기준 (지금 올린 파일)
