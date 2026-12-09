@@ -36,9 +36,9 @@ mini_project_01/
 │   ├── requirements.txt
 │   └── Dockerfile
 │
-├── dummy/                    ← ③ 가라 데이터 생성
-│   ├── make_users.py         (가라 사용자 만들기)
-│   └── make_trades.py        (가라 거래, 이상거래 섞어 넣기)
+├── dummy/                    ← ③ 더미 데이터 생성
+│   ├── make_users.py         (더미 사용자 만들기)
+│   └── make_trades.py        (더미 거래, 이상거래 섞어 넣기)
 │
 ├── dashboard/                ← ④ 대시보드 (알림, 차단 화면)
 │   ├── (화면 파일들)
@@ -65,4 +65,8 @@ mini_project_01/
 │
 └── .github/workflows/        ← ⑧ CI/CD (자동 빌드 → ECR 올리기)
     └── build.yaml
+```
+# 이상거래 예시
+```
+![alt text](image.png)
 ```
