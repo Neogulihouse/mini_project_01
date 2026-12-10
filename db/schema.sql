@@ -1,0 +1,145 @@
+-- =====================================================================
+-- 우상향 가즈아!! (3조) - 가상자산 이상거래 상시감시 대시보드 DB
+-- DB  : MySQL 8.0 (Amazon RDS)
+-- 시간 : 모든 시각은 한국시간(KST) 기준으로 저장
+-- 테이블 8개 : markets, tickers, daily_candles, users, trades,
+--              staff, alerts, blocks
+-- =====================================================================
+
+SET time_zone = '+09:00';
+
+CREATE DATABASE IF NOT EXISTS coin_alert
+  DEFAULT CHARACTER SET utf8mb4
+  DEFAULT COLLATE utf8mb4_unicode_ci;
+
+USE coin_alert;
+
+-- ---------------------------------------------------------------------
+-- 1. markets : 감시 대상 종목 (빗썸 거래 대상 목록 API에서 3종목만)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS markets (
+  market       VARCHAR(20)  NOT NULL COMMENT '종목 코드 (KRW-BTC)',
+  korean_name  VARCHAR(50)  NOT NULL COMMENT '한글 이름 (비트코인)',
+  symbol       CHAR(1)      NOT NULL COMMENT '대시보드 아이콘 글자 (B, E, D)',
+  PRIMARY KEY (market)
+) COMMENT = '감시 대상 종목';
+
+-- ---------------------------------------------------------------------
+-- 2. tickers : 1분 단위 시세 (빗썸 현재가 API + 분별 CSV)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tickers (
+  id                  BIGINT        NOT NULL AUTO_INCREMENT,
+  market              VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  trade_price         DECIMAL(20,8) NOT NULL COMMENT '현재가',
+  prev_closing_price  DECIMAL(20,8) NOT NULL COMMENT '전일 종가 (KST 0시 기준)',
+  signed_change_rate  DECIMAL(10,6) NOT NULL COMMENT '전일 종가 대비 변동률 (0.08 = +8%)',
+  level               ENUM('NORMAL','CAUTION','WARNING','DANGER') NOT NULL DEFAULT 'NORMAL'
+                      COMMENT '단계 (정상/주의 8%/경고 15%/위험 20%)',
+  collected_at        DATETIME      NOT NULL COMMENT '수집 시각 (KST)',
+  source              ENUM('API','CSV') NOT NULL DEFAULT 'API' COMMENT '데이터 출처',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_tickers_market_time (market, collected_at),
+  CONSTRAINT fk_tickers_market FOREIGN KEY (market) REFERENCES markets (market)
+) COMMENT = '1분 단위 시세';
+
+-- ---------------------------------------------------------------------
+-- 3. daily_candles : 하루 단위 거래대금·거래량 (빗썸 일 캔들 API + 하루 단위 CSV)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS daily_candles (
+  id                       BIGINT        NOT NULL AUTO_INCREMENT,
+  market                   VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  candle_date_kst          DATE          NOT NULL COMMENT '캔들 날짜 (KST)',
+  prev_closing_price       DECIMAL(20,8) NOT NULL COMMENT '전일 종가',
+  candle_acc_trade_price   DECIMAL(24,8) NOT NULL COMMENT '그날 누적 거래대금',
+  candle_acc_trade_volume  DECIMAL(30,8) NOT NULL COMMENT '그날 누적 거래량',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_daily_market_date (market, candle_date_kst),
+  CONSTRAINT fk_daily_market FOREIGN KEY (market) REFERENCES markets (market)
+) COMMENT = '하루 단위 캔들 (7일 평균 계산용)';
+
+-- ---------------------------------------------------------------------
+-- 4. users : 거래 사용자 (더미 데이터는 나중에 추가)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS users (
+  user_id    INT          NOT NULL AUTO_INCREMENT,
+  user_name  VARCHAR(50)  NOT NULL COMMENT '사용자 이름 (user_123)',
+  is_dummy   TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '더미 데이터면 1',
+  PRIMARY KEY (user_id),
+  UNIQUE KEY uq_users_name (user_name)
+) COMMENT = '거래 사용자';
+
+-- ---------------------------------------------------------------------
+-- 5. trades : 사용자 거래 기록 (더미 데이터는 나중에 추가)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS trades (
+  trade_id       BIGINT        NOT NULL AUTO_INCREMENT,
+  user_id        INT           NOT NULL COMMENT '거래한 사용자',
+  market         VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  ask_bid        ENUM('ASK','BID') NOT NULL COMMENT 'ASK 매도 / BID 매수',
+  trade_amount   DECIMAL(24,8) NOT NULL COMMENT '거래 금액 (원)',
+  traded_at      DATETIME      NOT NULL COMMENT '거래 시각 (KST)',
+  status         ENUM('ACCEPTED','REJECTED') NOT NULL DEFAULT 'ACCEPTED' COMMENT '통과 / 거절',
+  reject_reason  VARCHAR(200)  NULL COMMENT '거절 사유',
+  PRIMARY KEY (trade_id),
+  KEY idx_trades_user_day (user_id, market, traded_at),
+  CONSTRAINT fk_trades_user   FOREIGN KEY (user_id) REFERENCES users (user_id),
+  CONSTRAINT fk_trades_market FOREIGN KEY (market)  REFERENCES markets (market)
+) COMMENT = '사용자 거래 기록';
+
+-- ---------------------------------------------------------------------
+-- 6. staff : 감시 담당자 (대시보드 로그인·담당자 표시)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS staff (
+  staff_id    INT          NOT NULL AUTO_INCREMENT,
+  staff_name  VARCHAR(50)  NOT NULL COMMENT '담당자 이름',
+  role        ENUM('EXCHANGE','REGULATOR') NOT NULL DEFAULT 'EXCHANGE'
+              COMMENT '거래소 감시 담당자 / 감독기관 담당자',
+  PRIMARY KEY (staff_id)
+) COMMENT = '감시 담당자';
+
+-- ---------------------------------------------------------------------
+-- 7. alerts : 알림 (시세 급등·급락, 거래량 급증, 대량 거래 차단)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS alerts (
+  alert_id        BIGINT        NOT NULL AUTO_INCREMENT COMMENT '화면 표시: #ALT-0042',
+  market          VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  user_id         INT           NULL COMMENT '대량 거래 차단 알림일 때만 사용자',
+  staff_id        INT           NULL COMMENT '담당자',
+  alert_type      ENUM('PRICE_UP','PRICE_DOWN','VOLUME','BLOCK') NOT NULL
+                  COMMENT '시세 급등 / 시세 급락 / 거래량 급증 / 대량 거래 차단',
+  level           ENUM('INFO','CAUTION','WARNING','DANGER') NOT NULL
+                  COMMENT '정보 / 주의 / 경고 / 위험',
+  measured_value  DECIMAL(12,4) NOT NULL COMMENT '측정값 (%, 21.40 = 21.40%)',
+  status          ENUM('OPEN','CHECKING','RESOLVED','FALSE_POSITIVE') NOT NULL DEFAULT 'OPEN'
+                  COMMENT '미처리 / 확인 중 / 조치 완료 / 오탐 종결',
+  detected_at     DATETIME      NOT NULL COMMENT '발생(적출) 시각 (KST)',
+  due_at          DATETIME      NULL COMMENT '처리 기한',
+  closed_at       DATETIME      NULL COMMENT '처리 완료 시각',
+  memo            VARCHAR(500)  NULL COMMENT '처리 메모',
+  PRIMARY KEY (alert_id),
+  KEY idx_alerts_detected (detected_at),
+  KEY idx_alerts_status (status),
+  CONSTRAINT fk_alerts_market FOREIGN KEY (market)   REFERENCES markets (market),
+  CONSTRAINT fk_alerts_user   FOREIGN KEY (user_id)  REFERENCES users (user_id),
+  CONSTRAINT fk_alerts_staff  FOREIGN KEY (staff_id) REFERENCES staff (staff_id)
+) COMMENT = '알림';
+
+-- ---------------------------------------------------------------------
+-- 8. blocks : 차단 기록 (적출 시점부터 10분)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS blocks (
+  block_id          BIGINT        NOT NULL AUTO_INCREMENT,
+  user_id           INT           NOT NULL COMMENT '차단된 사용자',
+  market            VARCHAR(20)   NOT NULL COMMENT '차단을 일으킨 종목',
+  alert_id          BIGINT        NOT NULL COMMENT '차단 근거 알림',
+  today_amount      DECIMAL(24,8) NOT NULL COMMENT '차단 시점 오늘 누적 거래대금',
+  threshold_amount  DECIMAL(24,8) NOT NULL COMMENT '차단 기준 금액 (7일 평균 x 1%)',
+  started_at        DATETIME      NOT NULL COMMENT '차단 시작 (KST)',
+  ended_at          DATETIME      NOT NULL COMMENT '차단 종료 (시작 + 10분)',
+  PRIMARY KEY (block_id),
+  UNIQUE KEY uq_blocks_alert (alert_id),
+  KEY idx_blocks_user_end (user_id, ended_at),
+  CONSTRAINT fk_blocks_user   FOREIGN KEY (user_id)  REFERENCES users (user_id),
+  CONSTRAINT fk_blocks_market FOREIGN KEY (market)   REFERENCES markets (market),
+  CONSTRAINT fk_blocks_alert  FOREIGN KEY (alert_id) REFERENCES alerts (alert_id)
+) COMMENT = '차단 기록';
