@@ -1,0 +1,270 @@
+"""collector: 빗썸 시세를 수집하고 급등락·거래량 급증 알림을 만든다.
+
+실행 방법
+  python main.py tick     현재가 1회 수집 + 급등락 판정 (쿠버네티스 CronJob: 1분마다)
+  python main.py daily    일 캔들 저장 + 전날 거래량 급증 판정 (CronJob: 매일 00:05 KST)
+  python main.py loop     로컬 테스트용. tick을 1분마다, daily를 하루 1번 계속 실행
+  python main.py replay --csv <분별 CSV> --market KRW-DOGE --date 2026-12-05 [--time end-now|live --speed 1]
+                          실제 과거 1분 데이터(레포 API/ 폴더 CSV)를 재생해 알림을 만든다 (시연용)
+  python main.py load-daily-csv --csv <하루 단위 CSV> --market KRW-BTC
+                          실제 과거 일 캔들을 daily_candles에 넣는다 (차단 기준 7일 평균용)
+"""
+import argparse
+import csv
+import logging
+import os
+import time
+from datetime import datetime, timedelta, timezone
+
+import bithumb
+import db
+import rules
+
+KST = timezone(timedelta(hours=9))
+MARKETS = os.environ.get("MARKETS", "KRW-BTC,KRW-ETH,KRW-DOGE").split(",")
+SUSTAIN_WINDOW = timedelta(minutes=2)  # 직전 수집이 이보다 오래됐으면 지속으로 보지 않는다
+
+log = logging.getLogger("collector")
+
+
+def now_kst_minute():
+    """KST 현재 시각을 분 단위로 자른 값 (DB에는 시간대 없이 KST로 저장)."""
+    return datetime.now(KST).replace(second=0, microsecond=0, tzinfo=None)
+
+
+# ─────────────────────────────
+# 알림
+# ─────────────────────────────
+def insert_alert_once_per_day(cur, market, alert_type, level, measured_value, detected_at):
+    """같은 날 같은 종목·유형·단계 알림이 이미 있으면 만들지 않는다."""
+    day_start = detected_at.replace(hour=0, minute=0, second=0, microsecond=0)
+    cur.execute(
+        """SELECT alert_id FROM alerts
+           WHERE market = %s AND alert_type = %s AND level = %s
+             AND detected_at >= %s AND detected_at < %s
+           LIMIT 1""",
+        (market, alert_type, level, day_start, day_start + timedelta(days=1)),
+    )
+    if cur.fetchone():
+        return None
+    cur.execute(
+        """INSERT INTO alerts (market, alert_type, level, measured_value, status, detected_at)
+           VALUES (%s, %s, %s, %s, 'OPEN', %s)""",
+        (market, alert_type, level, round(measured_value, 2), detected_at),
+    )
+    log.info("알림 생성: %s %s %s %.2f%%", market, alert_type, level, measured_value)
+    return cur.lastrowid
+
+
+# ─────────────────────────────
+# 1분 시세 + 급등락 판정
+# ─────────────────────────────
+def process_tick(cur, market, trade_price, prev_closing_price, rate, at, source):
+    level = rules.price_level(rate)
+
+    cur.execute(
+        """SELECT level, signed_change_rate, collected_at FROM tickers
+           WHERE market = %s AND collected_at < %s
+           ORDER BY collected_at DESC LIMIT 1""",
+        (market, at),
+    )
+    prev = cur.fetchone()
+
+    # (market, collected_at) UNIQUE: 같은 분을 다시 수집하면 덮어쓴다
+    cur.execute(
+        """INSERT INTO tickers (market, trade_price, prev_closing_price, signed_change_rate,
+                                level, collected_at, source)
+           VALUES (%s, %s, %s, %s, %s, %s, %s)
+           ON DUPLICATE KEY UPDATE trade_price = VALUES(trade_price),
+             prev_closing_price = VALUES(prev_closing_price),
+             signed_change_rate = VALUES(signed_change_rate),
+             level = VALUES(level), source = VALUES(source)""",
+        (market, trade_price, prev_closing_price, rate, level, at, source),
+    )
+
+    if prev and at - prev["collected_at"] <= SUSTAIN_WINDOW and rules.is_sustained(
+        level, rate, prev["level"], prev["signed_change_rate"]
+    ):
+        insert_alert_once_per_day(
+            cur, market, rules.price_alert_type(rate), level, float(rate) * 100, at
+        )
+
+
+def run_tick():
+    at = now_kst_minute()
+    tickers = bithumb.get_tickers(MARKETS)
+    conn = db.get_connection()
+    try:
+        with conn.cursor() as cur:
+            for t in tickers:
+                process_tick(
+                    cur, t["market"], t["trade_price"], t["prev_closing_price"],
+                    t["signed_change_rate"], at, "API",
+                )
+        conn.commit()
+        log.info("tick 완료: %s (%d종목)", at, len(tickers))
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────
+# 일 캔들 + 거래량 급증 판정
+# ─────────────────────────────
+def upsert_daily_candle(cur, market, candle):
+    """(market, candle_date_kst) UNIQUE: 이미 있으면 갱신, 없으면 추가."""
+    cur.execute(
+        """INSERT INTO daily_candles (market, candle_date_kst, prev_closing_price,
+                                      candle_acc_trade_price, candle_acc_trade_volume)
+           VALUES (%s, %s, %s, %s, %s)
+           ON DUPLICATE KEY UPDATE prev_closing_price = VALUES(prev_closing_price),
+             candle_acc_trade_price = VALUES(candle_acc_trade_price),
+             candle_acc_trade_volume = VALUES(candle_acc_trade_volume)""",
+        (
+            market,
+            candle["candle_date_time_kst"][:10],
+            candle["prev_closing_price"],
+            candle["candle_acc_trade_price"],
+            candle["candle_acc_trade_volume"],
+        ),
+    )
+
+
+def run_load_daily_csv(csv_path, market):
+    """레포 API/ 폴더의 하루 단위 CSV를 daily_candles에 넣는다 (빗썸 접속 없이 차단 기준을 만들 때)."""
+    with open(csv_path, encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    conn = db.get_connection()
+    try:
+        with conn.cursor() as cur:
+            for row in rows:
+                upsert_daily_candle(cur, market, row)
+        conn.commit()
+    finally:
+        conn.close()
+    log.info("%s 일 캔들 %d개 적재: %s ~ %s", market, len(rows),
+             rows[0]["candle_date_time_kst"], rows[-1]["candle_date_time_kst"])
+
+
+def run_daily():
+    at = datetime.now(KST).replace(microsecond=0, tzinfo=None)
+    conn = db.get_connection()
+    try:
+        with conn.cursor() as cur:
+            for market in MARKETS:
+                candles = bithumb.get_day_candles(market, count=9)
+                for candle in candles[1:]:  # [0]은 진행 중인 오늘이라 저장하지 않는다
+                    upsert_daily_candle(cur, market, candle)
+
+                surged, prev_day, avg7, change_rate = rules.volume_surge(candles)
+                log.info("%s 전날 거래량 %.2f / 7일 평균 %.2f (%+.2f%%)",
+                         market, prev_day, avg7, change_rate * 100)
+                if surged:
+                    insert_alert_once_per_day(
+                        cur, market, "VOLUME", rules.VOLUME_LEVEL, change_rate * 100, at
+                    )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────
+# 로컬 테스트용 반복 실행
+# ─────────────────────────────
+def run_loop():
+    last_daily = None
+    while True:
+        started = time.time()
+        today = datetime.now(KST).date()
+        if last_daily != today and datetime.now(KST).hour * 60 + datetime.now(KST).minute >= 5:
+            try:
+                run_daily()
+                last_daily = today
+            except Exception:
+                log.exception("daily 실패")
+        try:
+            run_tick()
+        except Exception:
+            log.exception("tick 실패")
+        time.sleep(max(0, 60 - (time.time() - started)))
+
+
+# ─────────────────────────────
+# 실제 과거 데이터 재생 (시연용)
+# ─────────────────────────────
+def run_replay(csv_path, market, target_date, speed, time_mode):
+    """레포 API/ 폴더의 1분 CSV(candle_date_time_kst, trade_price)를 재생한다.
+
+    전일 종가 = CSV에서 전날 마지막 1분 가격. source='CSV'로 저장한다.
+    가격·변화율은 그대로 두고, 저장하는 시각만 time_mode에 따라 바꾼다.
+      original : CSV 원래 시각 그대로
+      end-now  : 그날 마지막 1분이 지금이 되도록 통째로 옮긴다 (최근 24시간에 잡힘, 미래 시각 없음)
+      live     : 처리하는 순간의 현재 시각으로 저장 (--speed 1 이상. 대시보드가 실시간으로 바뀌는 시연용)
+    speed: 1분 데이터 1개당 대기 초 (0이면 즉시 전부 처리).
+    """
+    if time_mode == "live" and speed < 1:
+        raise SystemExit("live 모드는 --speed 1 이상이어야 합니다 (시각이 초 단위로 저장되므로)")
+    with open(csv_path, encoding="utf-8-sig") as f:
+        rows = [(datetime.strptime(r["candle_date_time_kst"], "%Y-%m-%d %H:%M:%S"),
+                 float(r["trade_price"])) for r in csv.DictReader(f)]
+    rows.sort()
+
+    day = datetime.strptime(target_date, "%Y-%m-%d").date()
+    prev_rows = [p for t, p in rows if t.date() == day - timedelta(days=1)]
+    if not prev_rows:
+        raise SystemExit(f"{day - timedelta(days=1)} 데이터가 없어 전일 종가를 구할 수 없습니다")
+    prev_close = prev_rows[-1]
+    day_rows = [(t, p) for t, p in rows if t.date() == day]
+    offset = now_kst_minute() - day_rows[-1][0] if time_mode == "end-now" else timedelta(0)
+
+    log.info("재생 시작: %s %s (%d분, 전일 종가 %s, 시각 %s)",
+             market, day, len(day_rows), prev_close, time_mode)
+    conn = db.get_connection()
+    try:
+        with conn.cursor() as cur:
+            for t, price in day_rows:
+                rate = price / prev_close - 1
+                at = (datetime.now(KST).replace(microsecond=0, tzinfo=None)
+                      if time_mode == "live" else t + offset)
+                process_tick(cur, market, price, prev_close, round(rate, 6), at, "CSV")
+                conn.commit()
+                if speed > 0:
+                    time.sleep(speed)
+    finally:
+        conn.close()
+    log.info("재생 완료")
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(description="빗썸 시세 수집기")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("tick")
+    sub.add_parser("daily")
+    sub.add_parser("loop")
+    replay = sub.add_parser("replay")
+    replay.add_argument("--csv", required=True)
+    replay.add_argument("--market", required=True)
+    replay.add_argument("--date", required=True, help="재생할 날짜 YYYY-MM-DD")
+    replay.add_argument("--speed", type=float, default=0, help="1분 데이터당 대기 초")
+    replay.add_argument("--time", dest="time_mode", default="original",
+                        choices=["original", "end-now", "live"],
+                        help="저장 시각: original(CSV 그대로) / end-now(마지막 1분=지금) / live(실시간)")
+    load = sub.add_parser("load-daily-csv")
+    load.add_argument("--csv", required=True)
+    load.add_argument("--market", required=True)
+    args = parser.parse_args()
+
+    if args.command == "tick":
+        run_tick()
+    elif args.command == "daily":
+        run_daily()
+    elif args.command == "loop":
+        run_loop()
+    elif args.command == "replay":
+        run_replay(args.csv, args.market, args.date, args.speed, args.time_mode)
+    elif args.command == "load-daily-csv":
+        run_load_daily_csv(args.csv, args.market)
+
+
+if __name__ == "__main__":
+    main()
