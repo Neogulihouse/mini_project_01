@@ -87,12 +87,18 @@ export async function mount(root, ctx) {
     const ok = await confirmModal("차단 수동 해제", b.user + " (" + b.market + ") 사용자의 차단을 지금 해제할까요? 해제 후에는 바로 거래할 수 있어요.", "해제하기", true);
     if (!ok) return;
     const saved = await mutate("POST", "/api/blocks/" + encodeURIComponent(b.user) + "/release", { market: b.market });
-    removed[b.user + "|" + b.market] = true;
-    const until = new Date(b.blocked_until).getTime();
-    localHist.unshift({ user: b.user, market: b.market, ratio_pct: b.ratio_pct, blocked_at: new Date(until - TEN_MIN).toISOString(), released_at: new Date(now()).toISOString(), reason: "manual" });
+    // 서버 저장에 실패했을 때(예시 데이터 모드)만 화면에 임시로 남긴다.
+    // 저장에 성공하면 다음 새로고침 때 서버 이력에 들어오므로, 여기서 또 넣으면 이력이 2줄로 보인다.
+    if (!saved) {
+      removed[b.user + "|" + b.market] = true;
+      const until = new Date(b.blocked_until).getTime();
+      localHist.unshift({ user: b.user, market: b.market, ratio_pct: b.ratio_pct, blocked_at: new Date(until - TEN_MIN).toISOString(), released_at: new Date(now()).toISOString(), reason: "manual" });
+    }
     active = active.filter(x => x !== b);
     toast(saved ? "차단을 해제했어요" : MOCK_SAVE_MSG, saved ? "ok" : "warn");
     drawAll();
+    // 저장에 성공했으면 1초 새로고침을 기다리지 않고 바로 서버 이력을 다시 받아 온다 (이력이 잠깐 비어 보이지 않게)
+    if (saved) await load();
   }
 
   function drawAll() { drawKpis(); drawActive(); drawHistory(); }
@@ -102,6 +108,11 @@ export async function mount(root, ctx) {
     if (!alive) return;
     mock = a.source === "mock" || h.source === "mock";
     ctx.setStatus(mock);
+    if (!mock) {
+      // 서버 데이터를 받았으면 임시 기록은 버린다 (안 버리면 같은 사용자·종목이 다시 차단돼도 진행 중 목록에서 숨겨짐)
+      localHist.length = 0;
+      for (const k in removed) delete removed[k];
+    }
     active = a.data.filter(x => !removed[x.user + "|" + x.market]);
     history = h.data;
     drawAll();
