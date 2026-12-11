@@ -145,12 +145,13 @@ python main.py replay --csv "..\API\KRW-DOGE_분별데이터.csv" --market KRW-D
 
 ## 4. 서버 실행 (창 B, 새로 열기)
 ```
-set DB_USER=root& set DB_PASSWORD=1234& set DB_NAME=coin_alert
-cd C:\...\mini_project_01\detector
-python -m pip install -r requirements.txt
-python -m uvicorn main:app --port 8000
+cd C:\...\mini_project_01
+python run_backend.py --collector none
 ```
-**기대 결과**: `Uvicorn running on http://127.0.0.1:8000`. 이 창은 그대로 둔다.
+- 비밀번호를 물으면 MySQL root 비밀번호를 넣는다 (입력해도 화면에 안 보임). `set DB_PASSWORD=...`를 해 둔 창이면 안 묻는다.
+- `--collector none`: 서버만 켠다. 실시간 수집(기본값)을 켜면 3단계에서 넣은 12/5 시세가 지금 시세로 덮여서 5·7단계 결과가 달라진다.
+
+**기대 결과**: `[run_backend] DB 준비 완료` → `[detector] ... Uvicorn running on http://127.0.0.1:8000`. 이 창은 그대로 둔다 (종료는 Ctrl+C).
 
 > detector가 레포의 `dashboard/` 폴더를 같이 보여 준다. 화면은 `http://localhost:8000/`로 연다 (index.html을 파일로 열면 API가 연결 안 되고 예시 데이터가 뜬다).
 
@@ -267,5 +268,6 @@ python main.py tick
 
 ## 끝
 - 서버 종료: 창 B에서 Ctrl+C
+- 10단계 대신 실시간 수집을 계속 켜 두려면: 창 B를 Ctrl+C로 끄고 `python run_backend.py` (서버 + 1분마다 수집)
 - 처음부터 다시 확인하려면 0단계부터 (DB를 지우고 새로 만든다)
 - `detector/tests/test_api.py`는 거래·차단 데이터를 지우므로 이 순서에서는 돌리지 않는다

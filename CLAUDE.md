@@ -42,6 +42,7 @@
 ## 폴더
 - `collector/`: 시세 수집 + 급등락·거래량 알림. 쿠버네티스 CronJob으로 돌린다 (`tick` 1분마다, `daily` 매일 00:05).
 - `detector/`: FastAPI. 거래 접수(차단 판정) + 대시보드 조회 API. Deployment + HPA 대상.
+- `run_backend.py`: 로컬에서 detector + collector를 한 번에 실행
 - `dummy/`: 더미 사용자(seed_users.py), 더미 거래 생성기(generate_trades.py, API만 사용), Locust 부하 테스트(locustfile.py)
 - `db/`: 스키마 (팀원 담당)
 - `API/`: 팀이 받아 둔 실제 과거 데이터 CSV. **수정 금지**
@@ -58,6 +59,13 @@
 - 모든 응답에 `X-Pod-Name` 헤더(Pod 이름).
 
 ## 실행 (Windows cmd 기준)
+**한 번에 실행 (로컬)**: 레포 폴더에서 `python run_backend.py` → detector 서버 + collector가 같이 뜬다.
+- `--collector loop`(기본, 1분마다 실시간 수집 + 하루 1번 일 캔들) / `demo`(12/5 폭락 3종목을 지금 시각으로 1분치당 1초 재생) / `none`(서버만)
+- DB_PASSWORD가 없거나 한글이면 비밀번호를 물어본다. DB·테이블이 없으면 schema.sql·seed.sql을 자동 적용한다.
+- 화면 http://localhost:8000/ , 종료 Ctrl+C (둘 다 꺼짐)
+- 쿠버네티스에서는 쓰지 않는다 (detector = Deployment, collector = CronJob. Pod가 늘 때 수집기가 같이 늘면 중복 수집).
+
+각각 따로 실행할 때:
 ```
 set DB_HOST=localhost& set DB_USER=root& set DB_PASSWORD=...& set DB_NAME=coin_alert
 
