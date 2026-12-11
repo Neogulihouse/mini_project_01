@@ -8,7 +8,7 @@
 </head>
 <body>
 <div class="app">
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebar">
     <div class="brand"><span class="brand-mark" aria-hidden="true">↗</span><span class="brand-name">우상향 감시</span></div>
     <nav class="side-nav" aria-label="주 메뉴">
       <ul class="nav-list">
@@ -31,6 +31,7 @@
 
   <div class="main">
     <header class="topbar">
+      <button type="button" class="icon-btn" id="btn-side" aria-controls="sidebar" aria-expanded="true" aria-label="메뉴 닫기"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
       <p class="greeting">다시 오신 걸 환영해요, 진성현님</p>
       <form class="search" role="search" id="search-form">
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
