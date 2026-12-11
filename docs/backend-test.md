@@ -20,9 +20,9 @@ Windows cmd 기준. 위에서부터 그대로 실행한다. 각 단계의 "기�
 | [4](#4-서버-실행-창-b-새로-열기) | 서버 실행 (창 B) | `Uvicorn running` |
 | [5](#5-대시보드-화면--조회-api-확인-브라우저) | 대시보드 화면 + 조회 API | 예시 데이터 표시 없음, 알림 7건, 주의 3·경고 3·위험 1, 사건 3건 |
 | [6](#6-더미-사용자-창-a) | 더미 사용자 | 100명 |
-| [7](#7-이상거래-차단-창-a-위에서부터-순서대로) | 이상거래 차단 (curl 4번) | 위험 단계 DOGE: 5천만 통과 → 3천만 더 하면 차단 → 차단 중 거절 / 경고 단계 BTC: 1% 넘어도 통과 |
+| [7](#7-이상거래-차단-창-a-위에서부터-순서대로) | 이상거래 차단 (더미 가격 넣고 curl 4번) | 더미 위험 단계 DOGE: 5천만 통과 → 3천만 더 하면 차단 → 차단 중 거절 / 더미 경고 단계 BTC: 1% 넘어도 통과 |
 | [7-1](#7-1-화면에서-처리-기능-브라우저) | 화면에서 처리 (상태 변경·사건 종결·수동 해제) | 새로고침해도 남아 있음 |
-| [8](#8-더미-거래-생성기-창-a-30초) | 더미 거래 생성기 30초 | 위험 단계 DOGE에서 큰손 1~2명 차단 |
+| [8](#8-더미-거래-생성기-창-a-30초) | 더미 거래 생성기 30초 | 더미 위험 단계 DOGE에서 큰손 1~2명 차단 |
 | [9](#9-선택-부하-테스트-locust-창-a-20초) | Locust (선택) | 실패 0 |
 | [10](#10-실제-빗썸-api-창-a-마지막에) | 실제 빗썸 (fetch, daily, tick) | 거래량 판정, 실시간 시세 |
 
@@ -146,8 +146,10 @@ python main.py replay --csv "..\API\KRW-DOGE_분별데이터.csv" --market KRW-D
 ## 4. 서버 실행 (창 B, 새로 열기)
 ```
 cd C:\...\mini_project_01
+set DUMMY_MAX_AGE_SEC=3600
 python run_backend.py --collector none
 ```
+- `set DUMMY_MAX_AGE_SEC=3600`: 7단계에서 더미 가격을 손으로 1번만 넣고 curl을 보내므로, 더미 가격을 1시간 동안 유효하게 한다. 평소(더미 생성기가 1초마다 씀)에는 넣지 않는다 (기본 10초).
 - 비밀번호를 물으면 MySQL root 비밀번호를 넣는다 (입력해도 화면에 안 보임). `set DB_PASSWORD=...`를 해 둔 창이면 안 묻는다.
 - `--collector none`: 서버만 켠다. 실시간 수집(기본값)을 켜면 3단계에서 넣은 12/5 시세가 지금 시세로 덮여서 5·7단계 결과가 달라진다.
 
@@ -184,21 +186,28 @@ python seed_users.py --count 100
 **기대 결과**: `더미 사용자 100명 준비 (새로 추가 100명)`
 
 ## 7. 이상거래 차단 (창 A, 위에서부터 순서대로)
-**규칙: 위험 단계(±20%) 종목에서** 당일 누적 거래대금이 그 종목 7일 평균 일 거래대금의 1% 이상이면 그 사용자 거래 10분 차단.
-종목 단계는 거래 직전 마지막 1분 시세 기준이라, 3단계 재생 후에는 **DOGE = 위험**, BTC·ETH = 경고다.
+**규칙: 더미 가격이 위험 단계(±20%)인 종목에서** 당일 누적 거래대금이 그 종목 7일 평균 일 거래대금의 1% 이상이면 그 사용자 거래 10분 차단.
+종목 단계는 실제 시세가 아니라 **더미 가격**(DB `dummy_prices`)으로 정한다. 평소에는 더미 생성기가 1초마다 쓰지만, 여기서는 손으로 1번 넣는다.
 DOGE 차단 기준 75,775,342원 (약 0.76억, 7일 평균 76억의 1%).
+
+⓪ 더미 가격 넣기: DOGE -21.5% (위험), BTC -16.5% (경고), ETH 없음
+```
+mysql -u root -p coin_alert -e "SET time_zone='+09:00'; INSERT INTO dummy_prices (market,dummy_price,prev_closing_price,change_rate,level,updated_at) VALUES ('KRW-DOGE',785,1000,-0.215,'DANGER',NOW()),('KRW-BTC',835,1000,-0.165,'WARNING',NOW()) ON DUPLICATE KEY UPDATE dummy_price=VALUES(dummy_price),prev_closing_price=VALUES(prev_closing_price),change_rate=VALUES(change_rate),level=VALUES(level),updated_at=NOW()"
+```
+확인: http://localhost:8000/api/dummy/prices → DOGE `level` DANGER, BTC WARNING, `fresh` true.
+(판정은 비율만 보므로 예시 가격 1000은 실제 가격과 달라도 된다. 4단계에서 `DUMMY_MAX_AGE_SEC=3600`을 안 했으면 10초 뒤 `fresh` false가 되고 차단이 안 된다)
 
 ① user_001이 DOGE 5천만 → 통과 (기준의 약 66%)
 ```
 curl -X POST http://localhost:8000/api/trades -H "Content-Type: application/json" -d "{\"user_id\":1,\"market\":\"KRW-DOGE\",\"ask_bid\":\"BID\",\"trade_amount\":50000000}"
 ```
-**기대 결과**: `"status":"ACCEPTED"`, `"ratio_pct":0.6598`, `"market_level":"DANGER"`
+**기대 결과**: `"status":"ACCEPTED"`, `"ratio_pct":0.6598`, `"market_level":"DANGER"`, `"dummy_change_pct":-21.5`
 
 ② user_001이 DOGE 3천만 더 → 누적 8천만, 차단 시작
 ```
 curl -X POST http://localhost:8000/api/trades -H "Content-Type: application/json" -d "{\"user_id\":1,\"market\":\"KRW-DOGE\",\"ask_bid\":\"BID\",\"trade_amount\":30000000}"
 ```
-**기대 결과**: `"status":"REJECTED"`, `"message":"user_001의 거래가 차단되었습니다."`, `"ratio_pct":1.0558`, `"reject_reason":"대량 거래 차단 (위험 단계 종목, 당일 누적 80,000,000원 ≥ 기준 75,775,342원)"`
+**기대 결과**: `"status":"REJECTED"`, `"message":"user_001의 거래가 차단되었습니다."`, `"ratio_pct":1.0558`, `"reject_reason":"대량 거래 차단 (더미 가격 위험 단계 -21.50%, 당일 누적 80,000,000원 ≥ 기준 75,775,342원)"`
 
 ③ 차단 중에 다른 종목 1만 원 → 거절
 ```
@@ -206,7 +215,7 @@ curl -X POST http://localhost:8000/api/trades -H "Content-Type: application/json
 ```
 **기대 결과**: `"status":"REJECTED"`, `"reject_reason":"차단 중 (HH:MM:SS까지)"` (②의 10분 뒤 시각)
 
-④ 다른 사용자가 **경고 단계** BTC에서 20억 → 1%를 넘어도 통과
+④ 다른 사용자가 **더미 경고 단계** BTC에서 20억 → 1%를 넘어도 통과
 ```
 curl -X POST http://localhost:8000/api/trades -H "Content-Type: application/json" -d "{\"user_id\":2,\"market\":\"KRW-BTC\",\"ask_bid\":\"BID\",\"trade_amount\":2000000000}"
 ```
@@ -216,9 +225,9 @@ curl -X POST http://localhost:8000/api/trades -H "Content-Type: application/json
 | 주소 | 기대 결과 |
 |---|---|
 | http://localhost:8000/api/blocks/active | user_001, KRW-DOGE, `ratio_pct` 1.06, `blocked_until` = ②의 10분 뒤 |
-| http://localhost:8000/api/alerts?type=block | ALT-0008, `value` "1.06%", `stage` danger, `rule` "user_001: 위험 단계 종목에서 ..." |
+| http://localhost:8000/api/alerts?type=block | ALT-0008, `value` "1.06%", `stage` danger, `rule` "user_001: 더미 가격이 위험 단계(±20%)인 종목에서 ..." |
 | http://localhost:8000/api/summary | `week_alerts` 8, `blocked_users` 1, `blocked_users_now` 1 |
-| http://localhost:8000/api/trades | 방금 보낸 4건 (ACCEPTED 2, REJECTED 2) |
+| http://localhost:8000/api/trades | 방금 보낸 4건 (ACCEPTED 2, REJECTED 2), 각 거래에 `dummy_level` |
 
 ⑥ (선택) ② 기준 10분 뒤 ③을 다시 보내면 `ACCEPTED`.
 
@@ -241,7 +250,8 @@ http://localhost:8000/ 에서 한다. 저장했을 때 "저장했어요"가 떠�
 ```
 python generate_trades.py --rate 10 --duration 30 --seed 1
 ```
-**기대 결과**: `[차단] user_00X의 거래가 차단되었습니다. KRW-DOGE ...`가 1~2줄 (큰손 user 1~3, **위험 단계인 DOGE에서만** 차단), 마지막에 `결과: {'ACCEPTED': 약 290, 'REJECTED': 십여 건}`. 차단 건수는 실행마다 조금씩 다르다.
+**기대 결과**: `[차단] user_00X의 거래가 차단되었습니다. KRW-DOGE ...`가 1~2줄 (큰손 user 1~3, **더미 가격이 위험 단계인 DOGE에서만** 차단), 마지막에 `결과: {'ACCEPTED': 약 290, 'REJECTED': 십여 건}`. 차단 건수는 실행마다 조금씩 다르다.
+7단계 ⓪의 더미 가격(1시간 유효)으로 판정한다. 더미 가격이 없으면 큰손도 전부 통과한다.
 
 ## 9. (선택) 부하 테스트 Locust (창 A, 20초)
 ```

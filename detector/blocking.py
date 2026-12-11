@@ -1,9 +1,11 @@
 """이상거래 차단 판정.
 
-규칙: 위험 단계(전일 종가 대비 ±20%) 종목에서
+규칙: 더미 가격이 위험 단계(전일 종가 대비 ±20%)인 종목에서
       사용자 1명의 당일(KST 0시~) 그 종목 누적 거래대금이
       그 종목 7일 평균 일 거래대금의 1% 이상이 되면 그 사용자의 거래를 10분 차단한다.
-      - 종목 단계 = 거래 시각 직전 그 종목의 마지막 1분 시세 단계 (tickers.level)
+      - 종목 단계 = 더미 가격의 전일 종가 대비 변동률로 서버가 계산한다 (dummy_price_at)
+        실제 시세(tickers)는 대시보드·급등락 알림 전용이라 차단 판정에 쓰지 않는다.
+      - 더미 가격이 없거나 오래됐으면(생성기가 꺼짐) 위험 단계로 보지 않는다 → 통과
       - 위험 단계가 아닌 종목은 누적이 1%를 넘어도 통과 (누적은 계속 쌓인다)
       - 종목 전체 거래 정지는 없다. 차단 중에는 그 사용자의 모든 종목 거래가 거절된다.
 """
@@ -18,6 +20,12 @@ AVG_DAYS = 7
 # [미결정] 차단 알림의 단계 라벨. 정해지면 이 값만 바꾼다.
 BLOCK_ALERT_LEVEL = "DANGER"
 BLOCK_MARKET_LEVEL = "DANGER"  # 이 단계 종목에서만 차단한다
+# 더미 가격 유효 시간: dummy_prices가 거래 시각과 이만큼 넘게 차이 나면 오래된 값으로 본다
+DUMMY_MAX_AGE = timedelta(seconds=int(os.environ.get("DUMMY_MAX_AGE_SEC", "10")))
+# dummy_prices가 오래됐을 때 dummy_tickers(1분 이력)에서 거래 시각 직전 이 시간 안의 값을 쓴다
+DUMMY_TICK_MAX_GAP = timedelta(minutes=2)
+# 단계 기준 (collector/rules.py와 같은 값): 변동률 절댓값이 이 이상이면 그 단계
+LEVEL_THRESHOLDS = [(Decimal("0.20"), "DANGER"), (Decimal("0.15"), "WARNING"), (Decimal("0.08"), "CAUTION")]
 
 
 def day_start(at):
@@ -50,15 +58,39 @@ def avg_daily_trade_price(cur, market, at):
     return Decimal(row["avg_price"]), row["days"]
 
 
-def market_level(cur, market, at):
-    """거래 시각 직전 그 종목의 마지막 1분 시세 단계. 시세가 없으면 None."""
-    cur.execute(
-        """SELECT level FROM tickers WHERE market = %s AND collected_at <= %s
-           ORDER BY collected_at DESC LIMIT 1""",
-        (market, at),
-    )
+def level_of(change_rate):
+    """전일 종가 대비 변동률(0.215 = 21.5%) → 단계."""
+    r = abs(Decimal(str(change_rate)))
+    for limit, level in LEVEL_THRESHOLDS:
+        if r >= limit:
+            return level
+    return "NORMAL"
+
+
+def dummy_price_at(cur, market, at):
+    """거래 시각 at에 판정에 쓸 더미 가격. 없으면 None.
+
+    1) dummy_prices(지금 값)의 갱신 시각이 at과 10초 이내면 그 값
+    2) 아니면 dummy_tickers(1분 이력)에서 at 직전 2분 안의 마지막 값 (과거 시각 거래 재생용)
+    단계는 저장된 level 대신 더미 가격 ÷ 전일 종가로 다시 계산한다.
+    반환: {"price", "prev", "rate", "level"}
+    """
+    cur.execute("SELECT dummy_price, prev_closing_price, updated_at FROM dummy_prices WHERE market = %s",
+                (market,))
     row = cur.fetchone()
-    return row["level"] if row else None
+    if not (row and abs(row["updated_at"] - at) <= DUMMY_MAX_AGE):
+        cur.execute(
+            """SELECT dummy_price, prev_closing_price FROM dummy_tickers
+               WHERE market = %s AND collected_at <= %s AND collected_at > %s
+               ORDER BY collected_at DESC LIMIT 1""",
+            (market, at, at - DUMMY_TICK_MAX_GAP),
+        )
+        row = cur.fetchone()
+    if not row or not row["prev_closing_price"]:
+        return None
+    price, prev = Decimal(row["dummy_price"]), Decimal(row["prev_closing_price"])
+    rate = price / prev - 1
+    return {"price": price, "prev": prev, "rate": round(rate, 6), "level": level_of(rate)}
 
 
 def today_accepted_amount(cur, user_id, market, at):
@@ -71,11 +103,14 @@ def today_accepted_amount(cur, user_id, market, at):
     return Decimal(cur.fetchone()["total"])
 
 
-def insert_trade(cur, user_id, market, ask_bid, amount, at, status, reason=None):
+def insert_trade(cur, user_id, market, ask_bid, amount, at, status, reason=None, dummy=None):
+    d = dummy or {}
     cur.execute(
-        """INSERT INTO trades (user_id, market, ask_bid, trade_amount, traded_at, status, reject_reason)
-           VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-        (user_id, market, ask_bid, amount, at, status, reason),
+        """INSERT INTO trades (user_id, market, ask_bid, trade_amount, traded_at, status, reject_reason,
+                               dummy_price, dummy_change_rate, dummy_level)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+        (user_id, market, ask_bid, amount, at, status, reason,
+         d.get("price"), d.get("rate"), d.get("level")),
     )
     return cur.lastrowid
 
@@ -91,14 +126,20 @@ def process_trade(cur, user, market, ask_bid, amount, at):
               "ask_bid": ask_bid, "trade_amount": amount, "traded_at": at,
               "blocked": False, "message": None, "block": None,
               "today_amount": None, "threshold_amount": None, "ratio_pct": None,
-              "market_level": None}
+              "market_level": None, "dummy_price": None, "dummy_change_pct": None}
+
+    # 판정에 쓸 더미 가격 (모든 거래에 같이 기록해서 나중에 원인을 추적할 수 있게)
+    dummy = dummy_price_at(cur, market, at)
+    if dummy:
+        result.update(market_level=dummy["level"], dummy_price=dummy["price"],
+                      dummy_change_pct=round(dummy["rate"] * 100, 2))
 
     # 1) 이미 차단 중이면 거절
     active = find_active_block(cur, user_id, at)
     if active:
         reason = f"차단 중 ({active['ended_at']:%H:%M:%S}까지)"
         result.update(
-            trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "REJECTED", reason),
+            trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "REJECTED", reason, dummy),
             status="REJECTED", blocked=True, reject_reason=reason,
             message=f"{user_name}의 거래가 차단되었습니다.",
             block={"block_id": active["block_id"], "market": active["market"],
@@ -114,7 +155,7 @@ def process_trade(cur, user, market, ask_bid, amount, at):
     if avg_price is None or avg_price <= 0:
         # 일 캔들이 없으면 판정할 수 없으므로 통과시킨다 (collector daily 또는 load-daily-csv 필요)
         result.update(
-            trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "ACCEPTED"),
+            trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "ACCEPTED", dummy=dummy),
             status="ACCEPTED", reject_reason=None,
         )
         return result
@@ -123,12 +164,11 @@ def process_trade(cur, user, market, ask_bid, amount, at):
     ratio_pct = new_total / avg_price * 100
     result.update(threshold_amount=threshold, ratio_pct=round(ratio_pct, 4), avg_days=days)
 
-    level = market_level(cur, market, at)
-    result["market_level"] = level
-    # 위험 단계 종목이 아니면 기준을 넘어도 통과
+    level = dummy["level"] if dummy else None
+    # 더미 가격이 위험 단계가 아니면(또는 더미 가격이 없으면) 기준을 넘어도 통과
     if new_total < threshold or level != BLOCK_MARKET_LEVEL:
         result.update(
-            trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "ACCEPTED"),
+            trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "ACCEPTED", dummy=dummy),
             status="ACCEPTED", reject_reason=None,
         )
         return result
@@ -149,9 +189,10 @@ def process_trade(cur, user, market, ask_bid, amount, at):
         (user_id, market, alert_id, new_total, threshold, at, ended_at),
     )
     block_id = cur.lastrowid
-    reason = f"대량 거래 차단 (위험 단계 종목, 당일 누적 {new_total:,.0f}원 ≥ 기준 {threshold:,.0f}원)"
+    reason = (f"대량 거래 차단 (더미 가격 위험 단계 {dummy['rate'] * 100:+.2f}%, "
+              f"당일 누적 {new_total:,.0f}원 ≥ 기준 {threshold:,.0f}원)")
     result.update(
-        trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "REJECTED", reason),
+        trade_id=insert_trade(cur, user_id, market, ask_bid, amount, at, "REJECTED", reason, dummy),
         status="REJECTED", blocked=True, reject_reason=reason,
         message=f"{user_name}의 거래가 차단되었습니다.",
         block={"block_id": block_id, "alert_id": alert_id, "market": market, "ended_at": ended_at},

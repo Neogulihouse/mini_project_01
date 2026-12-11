@@ -2,8 +2,11 @@
 -- 우상향 가즈아!! (3조) - 가상자산 이상거래 상시감시 대시보드 DB
 -- DB  : MySQL 8.0 (Amazon RDS)
 -- 시간 : 모든 시각은 한국시간(KST) 기준으로 저장
--- 테이블 10개 : markets, tickers, daily_candles, users, trades,
---               staff, alerts, blocks, alert_history, cases
+-- 테이블 12개 : markets, tickers, daily_candles, users, trades,
+--               staff, alerts, blocks, alert_history, cases,
+--               dummy_prices, dummy_tickers
+-- 실제 시세(tickers)와 더미 가격(dummy_*)은 따로 저장한다.
+--   대시보드·급등락 알림 = tickers(실제 빗썸) / 이상거래 차단 판정 = dummy_prices(더미)
 -- =====================================================================
 
 SET time_zone = '+09:00';
@@ -80,6 +83,9 @@ CREATE TABLE IF NOT EXISTS trades (
   traded_at      DATETIME      NOT NULL COMMENT '거래 시각 (KST)',
   status         ENUM('ACCEPTED','REJECTED') NOT NULL DEFAULT 'ACCEPTED' COMMENT '통과 / 거절',
   reject_reason  VARCHAR(200)  NULL COMMENT '거절 사유',
+  dummy_price        DECIMAL(20,8) NULL COMMENT '판정에 쓴 더미 가격 (없으면 NULL)',
+  dummy_change_rate  DECIMAL(10,6) NULL COMMENT '판정에 쓴 더미 가격의 전일 종가 대비 변동률 (-0.215 = -21.5%)',
+  dummy_level        ENUM('NORMAL','CAUTION','WARNING','DANGER') NULL COMMENT '판정에 쓴 종목 단계',
   PRIMARY KEY (trade_id),
   KEY idx_trades_user_day (user_id, market, traded_at),
   CONSTRAINT fk_trades_user   FOREIGN KEY (user_id) REFERENCES users (user_id),
@@ -177,3 +183,36 @@ CREATE TABLE IF NOT EXISTS cases (
   CONSTRAINT fk_cases_market FOREIGN KEY (market)   REFERENCES markets (market),
   CONSTRAINT fk_cases_staff  FOREIGN KEY (staff_id) REFERENCES staff (staff_id)
 ) COMMENT = '사건';
+
+-- ---------------------------------------------------------------------
+-- 11. dummy_prices : 종목별 '지금' 더미 가격 (종목당 1줄, 더미 생성기가 1초마다 덮어씀)
+--     더미 가격 = 실제 전일 종가 x (1 ± 15~25%). 이상거래 차단 판정에만 쓴다 (대시보드에는 안 나옴)
+--     쓰기: INSERT ... ON DUPLICATE KEY UPDATE
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS dummy_prices (
+  market              VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  dummy_price         DECIMAL(20,8) NOT NULL COMMENT '더미 가격',
+  prev_closing_price  DECIMAL(20,8) NOT NULL COMMENT '실제 전일 종가 (tickers의 prev_closing_price)',
+  change_rate         DECIMAL(10,6) NOT NULL COMMENT '전일 종가 대비 변동률 (-0.215 = -21.5%)',
+  level               ENUM('NORMAL','CAUTION','WARNING','DANGER') NOT NULL DEFAULT 'NORMAL' COMMENT '단계 (참고용, 판정 때 서버가 다시 계산)',
+  updated_at          DATETIME      NOT NULL COMMENT '마지막 갱신 시각 (KST)',
+  PRIMARY KEY (market),
+  CONSTRAINT fk_dummy_prices_market FOREIGN KEY (market) REFERENCES markets (market)
+) COMMENT = '현재 더미 가격 (차단 판정용)';
+
+-- ---------------------------------------------------------------------
+-- 12. dummy_tickers : 더미 가격 1분 이력 (tickers와 같은 모양, 더미 생성기가 1분마다 추가)
+--     dummy_prices가 오래됐을 때 판정 보조, 차단 원인 추적용
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS dummy_tickers (
+  id                  BIGINT        NOT NULL AUTO_INCREMENT,
+  market              VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  dummy_price         DECIMAL(20,8) NOT NULL COMMENT '더미 가격',
+  prev_closing_price  DECIMAL(20,8) NOT NULL COMMENT '실제 전일 종가',
+  change_rate         DECIMAL(10,6) NOT NULL COMMENT '전일 종가 대비 변동률',
+  level               ENUM('NORMAL','CAUTION','WARNING','DANGER') NOT NULL DEFAULT 'NORMAL' COMMENT '단계',
+  collected_at        DATETIME      NOT NULL COMMENT '기록 시각 (KST, 분 단위)',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_dummy_tickers_market_time (market, collected_at),
+  CONSTRAINT fk_dummy_tickers_market FOREIGN KEY (market) REFERENCES markets (market)
+) COMMENT = '더미 가격 1분 이력';

@@ -25,7 +25,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REQUIRED_TABLES = {"markets", "tickers", "daily_candles", "users", "trades",
-                   "staff", "alerts", "blocks", "alert_history", "cases"}
+                   "staff", "alerts", "blocks", "alert_history", "cases",
+                   "dummy_prices", "dummy_tickers"}
+# (예전 DB의 trades에 더미 컬럼을 추가하는 건 detector가 시작할 때 한다: detector/migrate.py)
 DEMO_MARKETS = ["KRW-BTC", "KRW-ETH", "KRW-DOGE"]
 
 

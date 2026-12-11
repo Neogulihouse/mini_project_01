@@ -6,6 +6,7 @@
 
 대시보드가 부르는 API는 dashboard.py에 있다 (프런트가 기준).
 """
+import logging
 import os
 import socket
 from datetime import datetime, timedelta, timezone
@@ -20,7 +21,8 @@ from pydantic import BaseModel, Field
 
 import blocking
 import dashboard
-from db import get_db
+import migrate
+from db import get_connection, get_db
 
 KST = timezone(timedelta(hours=9))
 POD_NAME = os.environ.get("HOSTNAME") or socket.gethostname()  # 쿠버네티스 Pod 이름
@@ -47,6 +49,21 @@ async def add_pod_header(request, call_next):
 
 def now_kst():
     return datetime.now(KST).replace(microsecond=0, tzinfo=None)
+
+
+@app.on_event("startup")
+def prepare_dummy_schema():
+    """예전 DB에 더미 가격 테이블·trades 더미 컬럼이 없으면 추가한다. DB가 꺼져 있어도 서버는 뜬다."""
+    try:
+        conn = get_connection()
+        try:
+            added = migrate.ensure_dummy_schema(conn)
+        finally:
+            conn.close()
+        if added:
+            logging.getLogger("uvicorn.error").info("더미 가격 저장소 추가: %s", ", ".join(added))
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("uvicorn.error").warning("더미 가격 저장소 확인 실패 (DB 확인 필요): %r", e)
 
 
 # ─────────────────────────────
@@ -115,7 +132,8 @@ def list_trades(limit: int = Query(50, le=500), user_id: Optional[int] = None,
     if status:
         where.append("t.status = %s"); params.append(status)
     sql = """SELECT t.trade_id, t.user_id, u.user_name, t.market, t.ask_bid, t.trade_amount,
-                    t.traded_at, t.status, t.reject_reason
+                    t.traded_at, t.status, t.reject_reason,
+                    t.dummy_price, t.dummy_change_rate, t.dummy_level
              FROM trades t JOIN users u ON u.user_id = t.user_id"""
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -142,6 +160,29 @@ def market_tickers(market: str, minutes: int = Query(60, ge=1, le=1440), conn=De
             (market, last - timedelta(minutes=minutes)),
         )
         return cur.fetchall()
+
+
+# ─────────────────────────────
+# 더미 가격 (차단 판정용, 대시보드에는 안 나옴. 확인·디버깅용)
+# ─────────────────────────────
+@app.get("/api/dummy/prices")
+def dummy_prices(conn=Depends(get_db)):
+    """종목별 지금 더미 가격과 판정 단계. fresh=false면 오래된 값이라 판정에 안 쓴다."""
+    now = now_kst()
+    out = []
+    with conn.cursor() as cur:
+        cur.execute("SELECT market, dummy_price, prev_closing_price, updated_at FROM dummy_prices ORDER BY market")
+        for r in cur.fetchall():
+            rate = Decimal(r["dummy_price"]) / Decimal(r["prev_closing_price"]) - 1
+            age = (now - r["updated_at"]).total_seconds()
+            out.append({
+                "market": r["market"], "dummy_price": float(r["dummy_price"]),
+                "prev_closing_price": float(r["prev_closing_price"]),
+                "change_pct": round(float(rate) * 100, 2), "level": blocking.level_of(rate),
+                "updated_at": dashboard.iso(r["updated_at"]), "age_sec": int(age),
+                "fresh": abs(age) <= blocking.DUMMY_MAX_AGE.total_seconds(),
+            })
+    return out
 
 
 # ─────────────────────────────

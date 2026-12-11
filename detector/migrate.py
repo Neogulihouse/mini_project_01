@@ -1,0 +1,71 @@
+"""예전에 만든 DB에 더미 가격 저장소를 맞춰 넣는다 (detector 시작 때 1번 실행).
+
+db/schema.sql을 처음부터 적용한 DB는 이미 다 있으므로 아무것도 안 한다.
+여러 Pod가 동시에 시작해도 안전하다 (IF NOT EXISTS, 이미 있는 컬럼은 건너뜀).
+여기 DDL은 db/schema.sql의 dummy_prices·dummy_tickers·trades 더미 컬럼과 같아야 한다.
+"""
+import logging
+
+import pymysql
+
+log = logging.getLogger("detector.migrate")
+
+LEVEL_ENUM = "ENUM('NORMAL','CAUTION','WARNING','DANGER')"
+
+TABLES = [
+    f"""CREATE TABLE IF NOT EXISTS dummy_prices (
+      market              VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+      dummy_price         DECIMAL(20,8) NOT NULL COMMENT '더미 가격',
+      prev_closing_price  DECIMAL(20,8) NOT NULL COMMENT '실제 전일 종가 (tickers의 prev_closing_price)',
+      change_rate         DECIMAL(10,6) NOT NULL COMMENT '전일 종가 대비 변동률 (-0.215 = -21.5%)',
+      level               {LEVEL_ENUM} NOT NULL DEFAULT 'NORMAL' COMMENT '단계 (참고용, 판정 때 서버가 다시 계산)',
+      updated_at          DATETIME      NOT NULL COMMENT '마지막 갱신 시각 (KST)',
+      PRIMARY KEY (market),
+      CONSTRAINT fk_dummy_prices_market FOREIGN KEY (market) REFERENCES markets (market)
+    ) COMMENT = '현재 더미 가격 (차단 판정용)'""",
+    f"""CREATE TABLE IF NOT EXISTS dummy_tickers (
+      id                  BIGINT        NOT NULL AUTO_INCREMENT,
+      market              VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+      dummy_price         DECIMAL(20,8) NOT NULL COMMENT '더미 가격',
+      prev_closing_price  DECIMAL(20,8) NOT NULL COMMENT '실제 전일 종가',
+      change_rate         DECIMAL(10,6) NOT NULL COMMENT '전일 종가 대비 변동률',
+      level               {LEVEL_ENUM} NOT NULL DEFAULT 'NORMAL' COMMENT '단계',
+      collected_at        DATETIME      NOT NULL COMMENT '기록 시각 (KST, 분 단위)',
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_dummy_tickers_market_time (market, collected_at),
+      CONSTRAINT fk_dummy_tickers_market FOREIGN KEY (market) REFERENCES markets (market)
+    ) COMMENT = '더미 가격 1분 이력'""",
+]
+
+TRADE_COLUMNS = [
+    ("dummy_price", "DECIMAL(20,8) NULL COMMENT '판정에 쓴 더미 가격 (없으면 NULL)'"),
+    ("dummy_change_rate", "DECIMAL(10,6) NULL COMMENT '판정에 쓴 더미 가격의 전일 종가 대비 변동률'"),
+    ("dummy_level", f"{LEVEL_ENUM} NULL COMMENT '판정에 쓴 종목 단계'"),
+]
+
+
+def ensure_dummy_schema(conn):
+    """없는 더미 테이블·컬럼만 추가한다. 반환: 추가한 것 목록."""
+    added = []
+    with conn.cursor() as cur:
+        cur.execute("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = DATABASE()")
+        tables = {(r["t"] if isinstance(r, dict) else r[0]).lower() for r in cur.fetchall()}
+        for ddl in TABLES:
+            name = ddl.split("EXISTS", 1)[1].split("(", 1)[0].strip()
+            if name not in tables:
+                cur.execute(ddl)
+                added.append(name)
+        cur.execute("SELECT column_name AS c FROM information_schema.columns "
+                    "WHERE table_schema = DATABASE() AND table_name = 'trades'")
+        cols = {(r["c"] if isinstance(r, dict) else r[0]).lower() for r in cur.fetchall()}
+        for name, definition in TRADE_COLUMNS:
+            if name in cols:
+                continue
+            try:
+                cur.execute(f"ALTER TABLE trades ADD COLUMN {name} {definition}")
+                added.append(f"trades.{name}")
+            except pymysql.err.OperationalError as e:
+                if e.args[0] != 1060:  # 1060 = 다른 Pod가 먼저 추가함
+                    raise
+    conn.commit()
+    return added

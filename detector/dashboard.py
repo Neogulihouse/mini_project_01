@@ -105,7 +105,7 @@ def rule_text(type_, stage, value, user_name=None):
     if type_ == "volume":
         return f"거래량 7일 평균 대비 {value} → +20% 초과 → 정보"
     who = f"{user_name}: " if user_name else ""
-    return f"{who}위험 단계 종목에서 당일 누적 거래대금이 7일 평균 일거래대금의 {value} → 1% 이상 → 10분 차단"
+    return f"{who}더미 가격이 위험 단계(±20%)인 종목에서 당일 누적 거래대금이 7일 평균 일거래대금의 {value} → 1% 이상 → 10분 차단"
 
 
 def pct_change(cur_value, prev_value):
@@ -746,7 +746,11 @@ def market_history(market: str, days: int = Query(7, ge=1, le=90), conn=Depends(
             cur.execute("""SELECT collected_at, trade_price, prev_closing_price FROM tickers
                            WHERE market = %s AND collected_at IN (%s, %s)""", (market, t["first_at"], t["last_at"]))
             for r in cur.fetchall():
-                edge[(d, "last" if r["collected_at"] == t["last_at"] else "first")] = r
+                # 그날 시세가 1건뿐이면 첫 값 = 마지막 값
+                if r["collected_at"] == t["first_at"]:
+                    edge[(d, "first")] = r
+                if r["collected_at"] == t["last_at"]:
+                    edge[(d, "last")] = r
 
     out = []
     for d in dates:

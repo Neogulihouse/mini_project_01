@@ -14,7 +14,8 @@
 - **로컬에서는 `http://localhost:8000/`으로 화면을 연다.** `dashboard/index.html`을 파일로 직접 열거나 다른 포트로 띄우면 `/api`가 백엔드로 안 가고, 화면은 조용히 예시(mock) 데이터를 보여 준다. 상단에 예시 데이터 표시(`#status-badge`)가 뜨면 연결이 안 된 것이다.
 - **새 알림·팝업은 몇 초마다 다시 불러서(polling) 확인한다.** 서버가 먼저 알려 주는 기능(웹소켓)은 없다.
 - **로그인이 없다.** 상태 변경·메모·사건 처리를 한 사람은 요청에 `assignee`가 없으면 `진성현`(화면 코드의 `ME`, 환경변수 `DEFAULT_ASSIGNEE`)으로 기록된다.
-- **차단 규칙**: 위험 단계(±20%) 종목에서만 당일 누적 1% 이상이면 10분 차단 (화면 차단 관리 문구와 같음). 종목 단계 = 거래 직전 마지막 1분 시세 단계. 위험 단계가 아니면 1%를 넘어도 통과.
+- **차단 규칙**: 더미 가격이 위험 단계(±20%)인 종목에서만 당일 누적 1% 이상이면 10분 차단. 종목 단계 = 더미 가격(`dummy_prices`)의 전일 종가 대비 변동률로 서버가 계산. 위험 단계가 아니거나 더미 가격이 없으면(10초 넘게 갱신 안 됨) 1%를 넘어도 통과. 아래 "더미 가격 저장소" 참고.
+- **실제 시세와 더미 가격은 따로다.** 대시보드 시세·급등락 알림 = 실제 빗썸(`tickers`, `prices/latest.json`), 차단 판정 = 더미(`dummy_prices`). 더미 가격은 화면에 안 나온다.
 - **아직 안 정한 것**: 차단 알림 단계(임시 `danger`).
 
 ### 값 형식
@@ -53,6 +54,7 @@
 | GET | [/api/stats](#get-apistats) | 통계 화면 |
 | GET | [/api/infra/status](#get-apiinfrastatus) | 인프라 상태 화면 |
 | POST/GET | [/api/trades](#post-apitrades) | 거래 접수(더미 생성기·시연) / 거래 기록 |
+| GET | [/api/dummy/prices](#더미-가격-저장소-차단-판정용-더미-생성기-담당자용) | 지금 더미 가격 (확인용, 화면에서는 안 씀) |
 | GET | /api/markets/{market}/tickers, /health, /health/db | 1분 시세 원본 / 서버 상태 |
 
 ---
@@ -112,7 +114,7 @@
 }]
 ```
 - `detail.price`, `detail.prev_close`: 알림 시각 직전 1분 시세
-- `user`: 차단 알림일 때 차단된 사용자, 나머지는 `null`. 차단 알림 `rule`은 `"user_001: 위험 단계 종목에서 당일 누적 거래대금이 ..."`
+- `user`: 차단 알림일 때 차단된 사용자, 나머지는 `null`. 차단 알림 `rule`은 `"user_001: 더미 가격이 위험 단계(±20%)인 종목에서 당일 누적 거래대금이 ..."`
 - `assignee`: 아직 아무도 처리하지 않았으면 `null` (화면: 미지정)
 
 ## PATCH /api/alerts/{alert_id}
@@ -234,18 +236,47 @@
 필드는 `services[]`, `collector`, `hpa`, `pods[]`, `platform`. 모양은 `dashboard/js/mock-extra.js`의 `buildInfra()`와 같다.
 
 ## POST /api/trades
-거래 1건 접수 → 차단 판정 (더미 거래 생성기·시연용). **위험 단계 종목에서만** 차단한다.
+거래 1건 접수 → 차단 판정 (더미 거래 생성기·시연용). **더미 가격이 위험 단계인 종목에서만** 차단한다. 요청에 가격은 안 보낸다 (서버가 `dummy_prices`를 읽는다).
 ```json
 요청 {"user_id": 1, "market": "KRW-DOGE", "ask_bid": "BID", "trade_amount": 30000000}
 ```
 | 결과 | 주요 필드 |
 |---|---|
-| 통과 | `"status": "ACCEPTED"`, `"ratio_pct": 0.6598`, `"market_level": "DANGER"` |
+| 통과 | `"status": "ACCEPTED"`, `"ratio_pct": 0.6598`, `"market_level": "DANGER"`, `"dummy_price": 785`, `"dummy_change_pct": -21.5` |
 | 통과 (위험 단계 아님) | `"status": "ACCEPTED"`, `"ratio_pct": 1.1987`, `"market_level": "WARNING"` (1%를 넘어도 통과) |
-| 차단 시작 (이 거래는 거절) | `"status": "REJECTED"`, `"blocked": true`, `"message": "user_001의 거래가 차단되었습니다."`, `"reject_reason": "대량 거래 차단 (위험 단계 종목, 당일 누적 80,000,000원 ≥ 기준 75,775,342원)"`, `"block": {"block_id", "alert_id", "market", "ended_at"}` |
+| 통과 (더미 가격 없음) | `"status": "ACCEPTED"`, `"market_level": null`, `"dummy_price": null` |
+| 차단 시작 (이 거래는 거절) | `"status": "REJECTED"`, `"blocked": true`, `"message": "user_001의 거래가 차단되었습니다."`, `"reject_reason": "대량 거래 차단 (더미 가격 위험 단계 -21.50%, 당일 누적 80,000,000원 ≥ 기준 75,775,342원)"`, `"block": {"block_id", "alert_id", "market", "ended_at"}` |
 | 이미 차단 중 | `"status": "REJECTED"`, `"reject_reason": "차단 중 (11:23:22까지)"` |
 
-`GET /api/trades?limit=50&user_id=&status=ACCEPTED|REJECTED`: 거래 기록, 최신순.
+`GET /api/trades?limit=50&user_id=&status=ACCEPTED|REJECTED`: 거래 기록, 최신순. 판정에 쓴 `dummy_price`, `dummy_change_rate`(비율), `dummy_level`도 같이 나온다.
+
+## 더미 가격 저장소 (차단 판정용, 더미 생성기 담당자용)
+더미 가격은 **파일이 아니라 DB에 직접** 쓴다. 실제 시세(`tickers`, `prices/latest.json`)에는 절대 쓰지 않는다.
+
+| 테이블 | 쓰는 주기 | 쓰는 법 |
+|---|---|---|
+| `dummy_prices` | 1초 | 종목당 1줄 덮어쓰기 `INSERT ... ON DUPLICATE KEY UPDATE` |
+| `dummy_tickers` | 1분 | 1줄 추가 (같은 종목·같은 분은 덮어쓰기, `collected_at`은 초를 0으로) |
+
+컬럼(두 테이블 공통): `market`, `dummy_price`, `prev_closing_price`(**실제** 전일 종가 = `tickers`의 마지막 `prev_closing_price`), `change_rate`(비율, -0.215 = -21.5%), `level`(참고용), 시각(`dummy_prices.updated_at` / `dummy_tickers.collected_at`, KST).
+- 더미 가격 = 실제 전일 종가 × (1 ± 0.15~0.25).
+- 판정 때 서버는 `level` 대신 `dummy_price ÷ prev_closing_price − 1`로 단계를 다시 계산한다 (±8 주의, ±15 경고, ±20 위험).
+- `dummy_prices.updated_at`이 거래 시각과 10초 넘게 차이 나면(`DUMMY_MAX_AGE_SEC`) 오래된 값으로 보고 `dummy_tickers`에서 거래 직전 2분 안의 값을 쓴다. 둘 다 없으면 위험 단계가 아닌 것으로 보고 통과시킨다.
+- 생성기는 급등락 알림(`process_tick`)을 부르지 않는다.
+
+```sql
+SET time_zone = '+09:00';   -- NOW()가 KST가 되게 (collector·detector 연결은 이미 이렇게 설정됨)
+INSERT INTO dummy_prices (market, dummy_price, prev_closing_price, change_rate, level, updated_at)
+VALUES ('KRW-DOGE', 450.5, 575.0, -0.216522, 'DANGER', NOW())
+ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price), prev_closing_price = VALUES(prev_closing_price),
+  change_rate = VALUES(change_rate), level = VALUES(level), updated_at = VALUES(updated_at);
+```
+
+`GET /api/dummy/prices`: 지금 더미 가격 확인용 (화면에서는 안 씀).
+```json
+[{"market": "KRW-DOGE", "dummy_price": 450.5, "prev_closing_price": 575.0, "change_pct": -21.65,
+  "level": "DANGER", "updated_at": "2026-12-11T16:20:01+09:00", "age_sec": 0, "fresh": true}]
+```
 
 ## 에러
 | 코드 | 언제 | 응답 예 |

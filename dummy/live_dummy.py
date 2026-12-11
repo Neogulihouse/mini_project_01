@@ -1,25 +1,31 @@
-"""실시간 더미 생성기: 시세는 DB·가격 파일로, 거래는 detector API로 계속 보낸다.
+"""실시간 더미 생성기: 실제 시세를 바탕으로 더미 가격을 만들어 DB 더미 저장소에 쓰고, 거래는 detector API로 보낸다.
 
-generate_dummy_data.py로 만든 과거 더미 데이터 '다음 순간부터' 이어서 만든다.
+실제 시세와 더미 가격은 따로 저장한다 (섞지 않는다).
+  실제 시세  : collector(run_backend.py)가 prices/latest.json·tickers에 씀 → 대시보드·급등락 알림
+  더미 가격  : 이 생성기가 dummy_prices·dummy_tickers에 씀 → 이상거래 차단 판정에만 사용 (화면에 안 나옴)
 
-  [시세 엔진]  종목마다 변화율이 ±15~25% 사이에서 오르내린다 (위험 20% 위 ↔ 경고 20% 아래를 번갈아)
-               - 1초마다: 현재가를 prices/latest.json에 쓴다 → 대시보드 시세 카드가 1초마다 움직임
-               - 1분마다: DB tickers에 저장하고 collector의 process_tick()으로 급등락 알림 판정
-  [거래 엔진]  detector API(POST /api/trades)로 거래를 계속 보낸다
+  [시세 엔진]  더미 가격 = 실제 전일 종가(tickers의 마지막 prev_closing_price) x (1 ± 15~25%)
+               종목마다 변화율이 위험(20% 이상) ↔ 경고(15~20%)를 번갈아 오간다
+               - 1초마다: DB dummy_prices에 지금 더미 가격을 덮어씀 (차단 판정이 이 값을 읽음)
+               - 1분마다: DB dummy_tickers에 1줄 추가 (이력)
+               - 30초마다 실제 전일 종가를 다시 읽는다 (KST 0시에 바뀜)
+               - latest.json·tickers는 건드리지 않고, 급등락 알림도 만들지 않는다
+  [거래 엔진]  detector API(POST /api/trades)로 거래를 계속 보낸다 (가격은 안 보냄, 서버가 dummy_prices를 읽음)
                - 일반 사용자: 7일 평균 일 거래대금의 0.0001%~0.01% 소액 (초당 --rate 건)
-               - 큰손(user_001~006): --whale-interval 초마다 한 명이 위험 단계 종목에서 연속 거래 → 차단
+               - 큰손(user_001~006): --whale-interval 초마다 한 명이 더미 위험 단계 종목에서 연속 거래 → 차단
                  (위험 단계가 아니면 1%를 넘어도 통과하는 걸 보여 주려고 가끔 경고 단계 종목에서도 거래)
 
-실행 (창 A: 서버만 켬 / 창 B: 이 생성기)
-  창 A:  python run_backend.py --collector none
-  창 B:  python dummy\\live_dummy.py                 (종료: Ctrl+C)
-  주의: run_backend.py의 실시간 수집(기본값)이 켜져 있으면 진짜 시세가 더미 시세를 덮어쓴다.
+실행 (창 A: 서버 + 실제 수집 / 창 B: 이 생성기)
+  창 A:  python run_backend.py                      (기본값 loop = 실제 빗썸 수집. none 아님)
+  창 B:  python dummy\\seed_users.py --count 100      (처음 한 번, 사용자가 없으면 거래가 404)
+         python dummy\\live_dummy.py                   (종료: Ctrl+C)
+  확인:  http://localhost:8000/api/dummy/prices      (지금 더미 가격·단계)
 
 옵션: --api http://localhost:8000  --rate 2  --whale-interval 30  --whales 6  --users 100
       --ramp-min 3  --hold-min 6   (단계가 바뀌는 속도·유지 시간)
-      --flip  (가끔 방향도 바꿈. 0을 지나므로 20분쯤 걸림 → 새 급등/급락 알림이 생김)
+      --flip  (가끔 상승↔하락 방향을 바꿈. 범위 밖(0 근처)을 지나지 않고 바로 반대편으로 넘어감)
       --no-price (시세 엔진 끄기)  --no-trades (거래 엔진 끄기)  --seed  --duration 초
-시세 엔진은 DB에 직접 쓰므로 내 PC에서만 쓴다. 거래 엔진은 API만 쓰므로 --api에 ALB 주소를 넣어도 된다.
+시세 엔진은 DB에 직접 쓰므로 DB 접속 정보(DB_HOST 등)가 필요하다. 거래 엔진은 API만 쓰므로 --api에 ALB 주소를 넣어도 된다.
 """
 import argparse
 import getpass
@@ -31,7 +37,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import requests
 
@@ -55,44 +61,43 @@ def say(msg):
 # 시세 엔진
 # ─────────────────────────────
 class PriceEngine:
-    """한 종목의 변화율을 1초 단위로 만든다. 위험(≥20%) ↔ 경고(15~20%)를 번갈아 오가며 ±15~25% 안에 머문다."""
+    """한 종목의 더미 변화율을 1초 단위로 만든다. 위험(≥20%) ↔ 경고(15~20%)를 번갈아 오가며 ±15~25% 안에 머문다.
+
+    변화율은 '실제 전일 종가' 대비다. 더미 가격 = prev x (1 + 변화율).
+    """
 
     def __init__(self, market, prev, rate, rng, args):
         self.market, self.prev, self.rng, self.args = market, prev, rng, args
-        self.base = rate          # 노이즈를 뺀 기준 변화율
         self.wiggle = 0.0
+        self.elapsed, self.total = 0.0, 1.0
+        if 0.15 <= abs(rate) <= MAX_RATE:     # 이어서 시작 (직전에 쓰던 더미 가격)
+            self.base = rate
+        else:                                 # 처음이면 범위 안의 임의 지점에서 바로 시작 (20% 경계 바로 근처는 피함)
+            self.base = rng.choice([-1, 1]) * gdd.pick_peak(rng)
+        self.start = self.target = self.base
         self.phase = "hold"
         self.timer = rng.uniform(20, 90)
-        self.target = rate
-        self.start = rate
-        self.elapsed = 0.0
-        self.total = 1.0
-        if abs(rate) < 0.15:      # 시작 지점이 범위 밖이면 바로 범위 안으로 올라간다
-            self._next_target(first=True)
 
     def _band_peak(self, sign, current_abs):
-        """지금이 위험대(≥20%)면 경고대(15.5~19%)로, 아니면 위험대(21~24.5%)로."""
+        """지금이 위험대(≥20%)면 경고대(16~19%)로, 아니면 위험대(21~24.5%)로."""
         if current_abs >= 0.20:
             return sign * self.rng.uniform(0.16, 0.19)
         return sign * self.rng.uniform(0.21, gdd.PEAK_RANGE[1])
 
-    def _next_target(self, first=False):
+    def _next_target(self):
         sign = 1 if self.base >= 0 else -1
-        if first and abs(self.base) < 0.02:
-            sign = self.rng.choice([-1, 1])
         ramp = self.args.ramp_min * 60 * self.rng.uniform(0.8, 1.2)
-        if self.args.flip and not first and self.rng.random() < 0.3:
-            sign, ramp = -sign, self.args.flip_ramp_min * 60
         self.start = self.base
+        if self.args.flip and self.rng.random() < 0.3:
+            # 방향 전환: 0을 지나며 천천히 가면 한동안 범위 밖이 되므로, 반대편 같은 크기로 바로 넘어간다
+            self.base = self.start = -self.base
+            sign = -sign
         self.target = self._band_peak(sign, abs(self.base))
-        if first:
-            self.target = sign * self.rng.uniform(0.16, 0.24)
         self.phase, self.elapsed, self.total = "ramp", 0.0, max(30.0, ramp)
 
-    def new_day(self, prev):
-        """KST 0시: 전일 종가가 바뀌어 변화율이 0에서 다시 시작한다."""
-        self.prev, self.base, self.wiggle = prev, 0.0, 0.0
-        self._next_target(first=True)
+    def set_prev(self, prev):
+        """실제 전일 종가가 바뀌면(KST 0시) 기준만 바꾼다. 변화율은 그대로라 범위 안에 머문다."""
+        self.prev = prev
 
     def step(self, dt=1.0):
         if self.phase == "ramp":
@@ -106,67 +111,91 @@ class PriceEngine:
             if self.timer <= 0:
                 self._next_target()
         self.wiggle = 0.97 * self.wiggle + self.rng.gauss(0, 0.00025)
-        rate = max(-MAX_RATE, min(MAX_RATE, self.base + self.wiggle))
+        rate = self.base + self.wiggle
+        sign = 1 if rate >= 0 else -1
+        rate = sign * max(0.15, min(MAX_RATE, abs(rate)))    # 항상 ±15~25% 안
         price = gdd.round_price(self.prev * (1 + rate))
         return price, round(price / self.prev - 1, 6)
 
 
-def init_engines(cur, markets, today, rng, args):
+def real_prev_close(cur, market):
+    """실제 전일 종가: collector가 쓴 tickers의 마지막 값. 없으면 일 캔들. (반환: 값, 출처)"""
+    cur.execute("SELECT prev_closing_price, collected_at FROM tickers WHERE market = %s "
+                "ORDER BY collected_at DESC LIMIT 1", (market,))
+    row = cur.fetchone()
+    if row:
+        return float(row["prev_closing_price"]), row["collected_at"]
+    cur.execute("SELECT prev_closing_price AS p FROM daily_candles WHERE market = %s "
+                "ORDER BY candle_date_kst DESC LIMIT 1", (market,))
+    c = cur.fetchone()
+    return (float(c["p"]), None) if c else (None, None)
+
+
+def init_engines(cur, markets, rng, args):
     engines = {}
     for m in markets:
-        cur.execute("SELECT trade_price, prev_closing_price, signed_change_rate, collected_at FROM tickers "
-                    "WHERE market = %s ORDER BY collected_at DESC LIMIT 1", (m,))
+        prev, at = real_prev_close(cur, m)
+        if prev is None:
+            raise SystemExit(f"{m}: 실제 시세(tickers)·일 캔들이 없습니다. run_backend.py(실제 수집)를 먼저 켜세요.")
+        if at is not None and at.date() != collector.now_kst_minute().date():
+            say(f"[시세] 경고: {m} 실제 시세가 오늘 것이 아니에요 (마지막 {at}). run_backend.py 실제 수집이 켜져 있는지 확인")
+        # 직전에 쓰던 더미 가격이 있고 기준(전일 종가)이 같으면 그 변화율에서 이어간다
+        cur.execute("SELECT dummy_price, prev_closing_price FROM dummy_prices WHERE market = %s", (m,))
         row = cur.fetchone()
-        if row and row["collected_at"].date() == today:
-            prev, rate = float(row["prev_closing_price"]), float(row["signed_change_rate"])
-        elif row:
-            prev, rate = float(row["trade_price"]), 0.0
-        else:
-            cur.execute("SELECT prev_closing_price AS p FROM daily_candles WHERE market = %s "
-                        "ORDER BY candle_date_kst DESC LIMIT 1", (m,))
-            c = cur.fetchone()
-            if not c:
-                raise SystemExit(f"{m}: 시세·일 캔들이 없습니다. generate_dummy_data.py를 먼저 실행하세요.")
-            prev, rate = float(c["p"]), 0.0
+        rate = 0.0
+        if row and abs(float(row["prev_closing_price"]) - prev) < 1e-9:
+            rate = float(row["dummy_price"]) / prev - 1
         engines[m] = PriceEngine(m, prev, rate, random.Random(rng.random()), args)
     return engines
 
 
-def price_loop(args, rng):
+UPSERT_NOW = """INSERT INTO dummy_prices (market, dummy_price, prev_closing_price, change_rate, level, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s)
+ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price), prev_closing_price = VALUES(prev_closing_price),
+  change_rate = VALUES(change_rate), level = VALUES(level), updated_at = VALUES(updated_at)"""
+UPSERT_MINUTE = """INSERT INTO dummy_tickers (market, dummy_price, prev_closing_price, change_rate, level, collected_at)
+VALUES (%s, %s, %s, %s, %s, %s)
+ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price), prev_closing_price = VALUES(prev_closing_price),
+  change_rate = VALUES(change_rate), level = VALUES(level)"""
+
+
+def price_loop(args, rng, levels):
+    """levels: 종목 → 지금 더미 단계 (거래 엔진의 큰손이 종목을 고를 때 씀)."""
     conn = collector.db.get_connection()
     cur = conn.cursor()
     cur.execute("SELECT market FROM markets ORDER BY market")
     markets = [r["market"] for r in cur.fetchall()]
-    now = collector.now_kst_minute()
-    engines = init_engines(cur, markets, now.date(), rng, args)
-    say(f"[시세] 시작: " + ", ".join(
-        f"{m} {e.base * 100:+.1f}%" for m, e in engines.items()) + "  (1초마다 가격 파일, 1분마다 DB)")
-    last_minute, last_day, last_prices = None, now.date(), {}
+    engines = init_engines(cur, markets, rng, args)
+    conn.commit()
+    say("[시세] 더미 시작: " + ", ".join(
+        f"{m} {e.base * 100:+.1f}% (전일 종가 {e.prev:,g})" for m, e in engines.items())
+        + "  (1초마다 dummy_prices, 1분마다 dummy_tickers)")
+    last_minute, last_prev_check = None, time.time()
     while not stop.is_set():
         t0 = time.time()
         try:
-            now_min = collector.now_kst_minute()
-            if now_min.date() != last_day:
+            now = datetime.now(collector.KST).replace(microsecond=0, tzinfo=None)
+            now_min = now.replace(second=0)
+            if t0 - last_prev_check >= 30:          # 실제 전일 종가가 바뀌었는지 (KST 0시)
+                last_prev_check = t0
                 for m, e in engines.items():
-                    e.new_day(last_prices.get(m, e.prev * (1 + e.base)))
-                last_day = now_min.date()
-                say(f"[시세] 날짜가 바뀌어 전일 종가를 갱신했어요 ({last_day})")
-            tickers = []
+                    prev, _ = real_prev_close(cur, m)
+                    if prev and abs(prev - e.prev) > 1e-9:
+                        e.set_prev(prev)
+                        say(f"[시세] {m} 실제 전일 종가가 바뀌어 기준을 갱신했어요: {prev:,g}")
+            rows = []
             for m, e in engines.items():
                 price, rate = e.step()
-                last_prices[m] = price
-                tickers.append({"market": m, "trade_price": price, "prev_closing_price": e.prev,
-                                "signed_change_rate": rate})
-            collector.prices.write_latest(tickers, "dummy")
+                lv = rules.price_level(rate)
+                levels[m] = lv
+                rows.append((m, price, e.prev, rate, lv))
+            cur.executemany(UPSERT_NOW, [(*r, now) for r in rows])
             if now_min != last_minute:
-                for t in tickers:
-                    collector.process_tick(cur, t["market"], t["trade_price"], t["prev_closing_price"],
-                                           t["signed_change_rate"], now_min, "CSV")
-                conn.commit()
+                cur.executemany(UPSERT_MINUTE, [(*r, now_min) for r in rows])
                 last_minute = now_min
-                say(f"[시세] {now_min:%H:%M} " + " | ".join(
-                    f"{t['market'][4:]} {t['signed_change_rate'] * 100:+.1f}% "
-                    f"{LEVEL_KO[rules.price_level(t['signed_change_rate'])]}" for t in tickers))
+                say(f"[시세] {now_min:%H:%M} 더미 " + " | ".join(
+                    f"{m[4:]} {rate * 100:+.1f}% {LEVEL_KO[lv]}" for m, _, _, rate, lv in rows))
+            conn.commit()
         except Exception as ex:  # DB 연결이 끊겨도 다음 초에 다시 시도
             say(f"[시세 오류] {ex!r} → 재연결 시도")
             try:
@@ -209,10 +238,9 @@ def load_avg(api):
             if m.get("avg_trade_price_7d")}
 
 
-def db_level(api, market):
-    """차단 판정이 쓰는 값: DB의 마지막 1분 시세 단계."""
-    ticks = api.get(f"/api/markets/{market}/tickers", params={"minutes": 3})
-    return ticks[-1]["level"] if ticks else None
+def dummy_levels(api):
+    """차단 판정이 쓰는 값: 서버가 본 지금 더미 가격 단계 (--no-price로 시세 엔진을 끈 경우)."""
+    return {d["market"]: d["level"] for d in api.get("/api/dummy/prices") if d.get("fresh")}
 
 
 def report(res, stats, market, tag=""):
@@ -223,14 +251,15 @@ def report(res, stats, market, tag=""):
             f"({float(res['ratio_pct']):.2f}%) → {str(res['block']['ended_at'])[11:19]}까지 {tag}")
 
 
-def whale_burst(args, stats, busy, lock):
-    """큰손 1명이 위험(또는 경고) 단계 종목에서 2~3초 간격으로 거래를 이어간다."""
+def whale_burst(args, stats, busy, lock, engine_levels):
+    """큰손 1명이 더미 위험(또는 경고) 단계 종목에서 2~3초 간격으로 거래를 이어간다."""
     api = Api(args.api)
     rng = random.Random()
     try:
         avg = load_avg(api)
         blocked = {b["user_id"] for b in api.get("/api/blocks/active")}
-        levels = {m: db_level(api, m) for m in avg}
+        levels = dict(engine_levels) if engine_levels else dummy_levels(api)
+        levels = {m: lv for m, lv in levels.items() if m in avg}
         dangers = [m for m, lv in levels.items() if lv == "DANGER"]
         warns = [m for m, lv in levels.items() if lv == "WARNING"]
         if dangers:
@@ -252,7 +281,7 @@ def whale_burst(args, stats, busy, lock):
                     break
                 amount = int(avg[market] * rng.uniform(0.0035, 0.0045))
                 res = api.trade(user, market, rng.choice(["ASK", "BID"]), amount)
-                report(res, stats, market, f"(시세 단계 {res.get('market_level')})")
+                report(res, stats, market, f"(더미 단계 {res.get('market_level')}, {res.get('dummy_change_pct')}%)")
                 if res["blocked"]:
                     break
                 stop.wait(rng.uniform(2, 3))
@@ -266,7 +295,7 @@ def whale_burst(args, stats, busy, lock):
         say(f"[큰손 오류] {ex!r}")
 
 
-def trade_loop(args, rng):
+def trade_loop(args, rng, levels):
     api = Api(args.api)
     stats, busy, lock = Counter(), set(), threading.Lock()
     normal_ids = list(range(args.whales + 1, args.users + 1))
@@ -281,7 +310,7 @@ def trade_loop(args, rng):
             if t0 - last_avg > 30 or not avg:
                 avg, last_avg = load_avg(api), t0
             if t0 >= next_whale:
-                threading.Thread(target=whale_burst, args=(args, stats, busy, lock), daemon=True).start()
+                threading.Thread(target=whale_burst, args=(args, stats, busy, lock, levels), daemon=True).start()
                 next_whale = t0 + args.whale_interval * rng.uniform(0.7, 1.3)
             market = rng.choice(list(avg))
             ratio = math.exp(rng.uniform(math.log(gdd.NORMAL_RATIO[0]), math.log(gdd.NORMAL_RATIO[1])))
@@ -302,7 +331,7 @@ def trade_loop(args, rng):
 # ─────────────────────────────
 def main():
     logging.basicConfig(level=logging.WARNING)
-    ap = argparse.ArgumentParser(description="실시간 더미 생성기 (시세 ±15~25% + 거래 API 전송)")
+    ap = argparse.ArgumentParser(description="실시간 더미 생성기 (더미 가격 ±15~25% → DB 더미 저장소 + 거래 API 전송)")
     ap.add_argument("--api", default="http://localhost:8000")
     ap.add_argument("--rate", type=float, default=2.0, help="일반 거래 초당 건수")
     ap.add_argument("--users", type=int, default=100)
@@ -310,8 +339,7 @@ def main():
     ap.add_argument("--whale-interval", type=float, default=30.0, help="큰손 거래 시작 간격(초)")
     ap.add_argument("--ramp-min", type=float, default=3.0, help="위험↔경고 전환에 걸리는 시간(분)")
     ap.add_argument("--hold-min", type=float, default=6.0, help="한 단계를 유지하는 시간(분)")
-    ap.add_argument("--flip", action="store_true", help="가끔 방향도 바꾼다 (0을 지나므로 느리게)")
-    ap.add_argument("--flip-ramp-min", type=float, default=20.0)
+    ap.add_argument("--flip", action="store_true", help="가끔 상승↔하락 방향을 바꾼다")
     ap.add_argument("--no-price", action="store_true", help="시세 엔진 끄기")
     ap.add_argument("--no-trades", action="store_true", help="거래 엔진 끄기")
     ap.add_argument("--seed", type=int, default=None)
@@ -322,12 +350,13 @@ def main():
     if not args.no_price and "DB_PASSWORD" not in os.environ:
         os.environ["DB_PASSWORD"] = getpass.getpass("MySQL 비밀번호 (입력해도 화면에 안 보여요): ")
     rng = random.Random(args.seed)
+    levels = {}   # 시세 엔진 → 거래 엔진 (종목별 지금 더미 단계)
 
     threads = []
     if not args.no_price:
-        threads.append(threading.Thread(target=price_loop, args=(args, random.Random(rng.random())), daemon=True))
+        threads.append(threading.Thread(target=price_loop, args=(args, random.Random(rng.random()), levels), daemon=True))
     if not args.no_trades:
-        threads.append(threading.Thread(target=trade_loop, args=(args, random.Random(rng.random())), daemon=True))
+        threads.append(threading.Thread(target=trade_loop, args=(args, random.Random(rng.random()), levels if not args.no_price else None), daemon=True))
     for t in threads:
         t.start()
     say("실시간 더미 생성 중... 종료: Ctrl+C")

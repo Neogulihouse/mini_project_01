@@ -1,6 +1,7 @@
 """detector 통합 테스트. 실제 DB가 필요하다 (빈 테스트 DB 사용 권장, 거래·차단·처리 이력을 지운다).
 
 준비: db/schema.sql, db/seed.sql 실행 → collector의 load-daily-csv로 레포 API/ 일 캔들 적재
+     (차단 판정용 더미 가격 dummy_prices는 테스트가 직접 넣는다: DOGE -21.5% 위험, BTC -16.5% 경고)
 실행: detector 폴더에서  python -m unittest tests.test_api
      (DB_HOST, DB_USER, DB_PASSWORD, DB_NAME 환경변수)
 """
@@ -13,34 +14,56 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import db  # noqa: E402
+import migrate  # noqa: E402
 from main import app, now_kst  # noqa: E402
 
 client = TestClient(app)
 
 
+DUMMY_RATES = {"KRW-DOGE": -0.215, "KRW-BTC": -0.165}   # 위험 / 경고
+
+
+def set_dummy(cur, market, rate, updated_at, prev=1000):
+    cur.execute(
+        """INSERT INTO dummy_prices (market, dummy_price, prev_closing_price, change_rate, level, updated_at)
+           VALUES (%s, %s, %s, %s, 'NORMAL', %s)
+           ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price), prev_closing_price = VALUES(prev_closing_price),
+             change_rate = VALUES(change_rate), updated_at = VALUES(updated_at)""",
+        (market, round(prev * (1 + rate), 8), prev, rate, updated_at))
+
+
+def set_dummies(updated_at=None):
+    """DOGE 위험, BTC 경고, ETH 더미 없음. 판정은 서버가 가격 ÷ 전일 종가로 다시 계산한다."""
+    conn = db.get_connection()
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM dummy_prices")
+        cur.execute("DELETE FROM dummy_tickers")
+        for m, rate in DUMMY_RATES.items():
+            set_dummy(cur, m, rate, updated_at or now_kst())
+    conn.commit()
+    conn.close()
+
+
 def reset_user_data():
     conn = db.get_connection()
+    migrate.ensure_dummy_schema(conn)
     with conn.cursor() as cur:
         cur.execute("DELETE FROM alert_history")
         cur.execute("DELETE FROM blocks")
         cur.execute("DELETE FROM alerts WHERE alert_type = 'BLOCK'")
         cur.execute("DELETE FROM trades")
-        cur.execute("INSERT IGNORE INTO users (user_id, user_name) VALUES (1, 'user_001'), (2, 'user_002')")
-        avgs, levels = {}, {}
+        cur.execute("INSERT IGNORE INTO users (user_id, user_name) VALUES "
+                    "(1, 'user_001'), (2, 'user_002'), (3, 'user_003')")
+        avgs = {}
         for m in ("KRW-BTC", "KRW-DOGE"):
             cur.execute("SELECT AVG(x) AS a FROM (SELECT candle_acc_trade_price AS x FROM daily_candles "
                         "WHERE market=%s AND candle_date_kst < CURDATE() "
                         "ORDER BY candle_date_kst DESC LIMIT 7) t", (m,))
             avgs[m] = cur.fetchone()["a"]
-            cur.execute("SELECT level FROM tickers WHERE market=%s ORDER BY collected_at DESC LIMIT 1", (m,))
-            row = cur.fetchone()
-            levels[m] = row["level"] if row else None
     conn.commit()
     conn.close()
     if None in avgs.values():
         raise unittest.SkipTest("일 캔들이 없습니다. load-daily-csv 먼저 실행")
-    if levels != {"KRW-BTC": "WARNING", "KRW-DOGE": "DANGER"}:
-        raise unittest.SkipTest(f"12/5 replay 상태가 필요합니다 (BTC 경고, DOGE 위험). 지금: {levels}")
     return {m: float(v) for m, v in avgs.items()}
 
 
@@ -59,20 +82,25 @@ class TradeBlockTest(unittest.TestCase):
         return r.json()
 
     def test_flow(self):
+        set_dummies()
         th = self.th["KRW-DOGE"]
-        # 위험 단계 종목(DOGE): 기준의 60% → 통과
-        self.assertEqual(self.post(1, round(th * 0.6))["status"], "ACCEPTED")
+        # 더미 가격 위험 단계 종목(DOGE): 기준의 60% → 통과
+        r = self.post(1, round(th * 0.6))
+        self.assertEqual(r["status"], "ACCEPTED")
+        self.assertEqual(r["market_level"], "DANGER")
+        self.assertEqual(r["dummy_change_pct"], -21.5)
         # 누적 120% → 거절 + 차단 시작
         r = self.post(1, round(th * 0.6))
         self.assertEqual(r["status"], "REJECTED")
         self.assertEqual(r["market_level"], "DANGER")
+        self.assertIn("더미 가격 위험 단계 -21.50%", r["reject_reason"])
         self.assertEqual(r["message"], "user_001의 거래가 차단되었습니다.")
         # 차단 중에는 다른 종목·작은 금액도 거절
         r = self.post(1, 1000, market="KRW-ETH")
         self.assertIn("차단 중", r["reject_reason"])
         # 다른 사용자는 영향 없음
         self.assertEqual(self.post(2, 1000)["status"], "ACCEPTED")
-        # 경고 단계 종목(BTC)은 누적이 1%를 넘어도 통과
+        # 더미 가격 경고 단계 종목(BTC)은 누적이 1%를 넘어도 통과
         r = self.post(2, round(self.th["KRW-BTC"] * 1.2), market="KRW-BTC")
         self.assertEqual(r["status"], "ACCEPTED")
         self.assertEqual(r["market_level"], "WARNING")
@@ -94,6 +122,39 @@ class TradeBlockTest(unittest.TestCase):
         self.assertEqual(hist[0]["reason"], "manual")
         self.assertEqual(self.post(1, 1000, market="KRW-ETH")["status"], "ACCEPTED")
         self.assertEqual(client.post("/api/blocks/user_001/release", json={}).status_code, 404)
+
+    def test_stale_and_history(self):
+        """더미 가격이 오래되면 위험으로 안 보고 통과, 1분 이력(dummy_tickers)이 있으면 그걸로 판정."""
+        th = self.th["KRW-DOGE"]
+        now = now_kst()
+        set_dummies(updated_at=now - timedelta(minutes=5))       # 생성기가 5분 전에 멈춘 상태
+        r = self.post(3, round(th * 1.5))
+        self.assertEqual(r["status"], "ACCEPTED")
+        self.assertIsNone(r["market_level"])
+        self.assertGreater(r["ratio_pct"], 1)
+        # 거래 시각 30초 전 1분 이력이 위험 단계 → 차단
+        conn = db.get_connection()
+        with conn.cursor() as cur:
+            cur.execute("""INSERT INTO dummy_tickers (market, dummy_price, prev_closing_price, change_rate,
+                                                      level, collected_at)
+                           VALUES ('KRW-DOGE', 778, 1000, -0.222, 'DANGER', %s)""", (now - timedelta(seconds=30),))
+        conn.commit()
+        conn.close()
+        r = self.post(3, 1000, at=now)
+        self.assertEqual(r["status"], "REJECTED")
+        self.assertEqual(r["market_level"], "DANGER")
+        trades = client.get("/api/trades?user_id=3&limit=1").json()
+        self.assertEqual(trades[0]["dummy_level"], "DANGER")
+        self.assertEqual(float(trades[0]["dummy_price"]), 778)
+        client.post("/api/blocks/user_003/release", json={})
+        set_dummies()
+
+    def test_dummy_prices_api(self):
+        set_dummies()
+        d = {x["market"]: x for x in client.get("/api/dummy/prices").json()}
+        self.assertEqual(d["KRW-DOGE"]["level"], "DANGER")
+        self.assertEqual(d["KRW-BTC"]["level"], "WARNING")
+        self.assertTrue(d["KRW-DOGE"]["fresh"])
 
     def test_unknown(self):
         r = client.post("/api/trades", json={"user_id": 9999, "market": "KRW-BTC",
@@ -173,7 +234,7 @@ class DashboardShapeTest(unittest.TestCase):
         self.assertEqual(set(infra), {"services", "collector", "hpa", "pods", "platform"})
 
         for path in ["/health", "/health/db", "/api/blocks/active", "/api/blocks/history?limit=20",
-                     "/api/trades", "/api/markets/KRW-BTC/tickers"]:
+                     "/api/trades", "/api/markets/KRW-BTC/tickers", "/api/dummy/prices"]:
             self.get(path)
 
 

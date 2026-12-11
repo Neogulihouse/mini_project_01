@@ -9,6 +9,10 @@
 
 모의 거래소는 없다. 시세는 빗썸 Public API(실제 데이터), 사용자 거래는 더미 데이터다.
 
+**실제 시세와 더미 가격은 따로 저장한다 (섞지 말 것).**
+- 실제 시세(최우선): collector → `prices/latest.json`(1초) + DB `tickers`(1분) → 대시보드·급등락·거래량 알림
+- 더미 가격: 더미 생성기가 실제 전일 종가 × (1 ± 15~25%)로 만듦 → DB `dummy_prices`(1초, 종목당 1줄) + `dummy_tickers`(1분 이력) → **이상거래 차단 판정에만** 사용. 대시보드에는 안 나오고 급등락 알림도 만들지 않는다.
+
 ## 확정 규칙 (임의로 바꾸지 말 것)
 | 기능 | 기준 | 주기 |
 |---|---|---|
@@ -16,7 +20,7 @@
 | 지속 조건 | 같은 단계·같은 방향이 **2회 연속**(직전 수집이 2분 이내)일 때만 알림 | |
 | 중복 방지 | 같은 날·같은 종목·같은 유형·같은 단계 알림은 1번만 (코드에서 막는다) | |
 | 거래량 급증 | 전날(1일 전) 거래량이 2~8일 전 7일 평균보다 **20% 이상** 많으면 알림 (level INFO) | 하루 1회 |
-| 이상거래 차단 | **위험 단계(±20%) 종목에서** 사용자 1명의 당일(KST 0시~) 그 종목 누적 거래대금(통과된 거래만) ≥ 그 종목 7일 평균 일 거래대금의 **1%** → 그 사용자의 **모든 종목** 거래 10분 차단. 종목 단계 = 거래 직전 마지막 1분 시세 단계. 위험 단계가 아니면 1%를 넘어도 통과. 종목 전체 거래 정지는 **없음** | 거래마다 |
+| 이상거래 차단 | **위험 단계(±20%) 종목에서** 사용자 1명의 당일(KST 0시~) 그 종목 누적 거래대금(통과된 거래만) ≥ 그 종목 7일 평균 일 거래대금의 **1%** → 그 사용자의 **모든 종목** 거래 10분 차단. 종목 단계 = **더미 가격**의 전일 종가 대비 변동률(서버가 `dummy_prices`에서 계산, 10초 넘게 오래되면 `dummy_tickers` 직전 2분, 그것도 없으면 위험 아님 → 통과). 위험 단계가 아니면 1%를 넘어도 통과. 종목 전체 거래 정지는 **없음** | 거래마다 |
 | 차단 표시 | "user_123의 거래가 차단되었습니다." + BLOCK 알림 | |
 
 - 7일 평균 = 오늘 이전 최근 7개 daily_candles 행의 candle_acc_trade_price 평균.
@@ -30,7 +34,8 @@
 
 ## DB
 - 기준 파일: `db/schema.sql`, `db/seed.sql` (DB 이름 `coin_alert`, 팀원 작성). 백엔드는 이 스키마를 그대로 쓴다.
-- tickers (market, collected_at), daily_candles (market, candle_date_kst) UNIQUE → `INSERT ... ON DUPLICATE KEY UPDATE`.
+- tickers (market, collected_at), daily_candles (market, candle_date_kst), dummy_tickers (market, collected_at), dummy_prices (market) UNIQUE/PK → `INSERT ... ON DUPLICATE KEY UPDATE`.
+- 예전 DB에 더미 테이블·`trades` 더미 컬럼(dummy_price, dummy_change_rate, dummy_level)이 없으면 detector가 시작할 때 추가한다 (`detector/migrate.py`, DDL은 schema.sql과 같게 유지).
 - 알림 처리: alerts.status·staff_id·closed_at·memo를 쓰고, 처리 이력은 `alert_history`, 사건은 `cases` 테이블(백엔드가 schema.sql에 추가).
 - MariaDB 클라이언트로 seed.sql을 넣을 때는 `--default-character-set=utf8mb4`를 붙여야 한글이 안 깨진다.
 
@@ -55,14 +60,14 @@
   (화면은 API가 실패하면 조용히 예시 데이터로 바뀌므로, 상단 예시 데이터 표시가 뜨면 연결 실패)
 - 주소: `/api/summary`, `/api/markets`, `/api/alerts`(PATCH `/api/alerts/{ALT-0042}`), `/api/alerts/daily`, `/api/alerts/stages`,
   `/api/blocks/active`, `/api/blocks/history`, POST `/api/blocks/{user}/release`, `/api/cases`(PATCH `/api/cases/{CASE-012}`),
-  `/api/markets/{market}/history`, `/api/stats`, `/api/infra/status`, POST/GET `/api/trades`, `/health`, `/health/db`
+  `/api/markets/{market}/history`, `/api/stats`, `/api/infra/status`, POST/GET `/api/trades`, `/api/dummy/prices`(더미 가격 확인용), `/health`, `/health/db`
 - 응답 값: 코드값 소문자(`price_up`, `caution`, `open/checking/done/false_positive`), 시각 `"...+09:00"`.
 - 모든 응답에 `X-Pod-Name` 헤더(Pod 이름).
 
 ## 실행 (Windows cmd 기준)
 **한 번에 실행 (로컬)**: 레포 폴더에서 `python run_backend.py` → detector 서버 + collector가 같이 뜬다.
 - `--collector loop`(기본, 1분마다 실시간 수집 + 하루 1번 일 캔들) / `demo`(12/5 폭락 3종목을 지금 시각으로 1분치당 1초 재생) / `none`(서버만)
-- **가격 저장소 `prices/latest.json`**: loop가 1초마다 빗썸 현재가를 쓰고, `/api/markets`가 그 값을 그대로 보여 준다 (대시보드 시세 카드 1초 갱신). 파일이 10초 넘게 오래되면 DB의 마지막 1분 시세. 알림·차단 판정은 1분마다 DB에 저장한 값 기준.
+- **가격 저장소 `prices/latest.json`**: loop가 1초마다 빗썸 현재가를 쓰고, `/api/markets`가 그 값을 그대로 보여 준다 (대시보드 시세 카드 1초 갱신). 파일이 10초 넘게 오래되면 DB의 마지막 1분 시세. 급등락 알림은 1분마다 DB에 저장한 실제 값 기준, 차단 판정은 더미 가격(`dummy_prices`) 기준.
 - DB_PASSWORD가 없거나 한글이면 비밀번호를 물어본다. DB·테이블이 없으면 schema.sql·seed.sql을 자동 적용한다.
 - 화면 http://localhost:8000/ , 종료 Ctrl+C (둘 다 꺼짐)
 - 쿠버네티스에서는 쓰지 않는다 (detector = Deployment, collector = CronJob. Pod가 늘 때 수집기가 같이 늘면 중복 수집).
