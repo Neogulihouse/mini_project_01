@@ -1,25 +1,28 @@
-import { el, append, card, btn, toast, getSettings, saveSettings } from "../ui.js";
+import { el, append, card, toast, getSettings, saveSettings } from "../ui.js";
 
 export function mount(root) {
   const s = getSettings();
-  const c1 = card("표시");
+  const c1 = card();                       // 제목("표시") 없이
+  c1.setAttribute("aria-label", "알림 설정");
   const form = el("form", "form");
   form.addEventListener("submit", e => e.preventDefault());
-  function toggle(label, desc, on) {
+  function toggle(key, label, desc, on) {
     const row = el("div", "toggle-row");
     const t = el("div"); t.appendChild(el("div", "t-label", label)); t.appendChild(el("div", "muted", desc));
     const b = el("button", "switch" + (on ? " on" : ""), null, { type: "button", role: "switch", "aria-checked": String(on), "aria-label": label });
     b.appendChild(el("span", "knob"));
-    b.addEventListener("click", () => { const v = b.getAttribute("aria-checked") !== "true"; b.setAttribute("aria-checked", String(v)); b.classList.toggle("on", v); });
-    return { row: append(row, t, b), get: () => b.getAttribute("aria-checked") === "true" };
+    // 누르는 즉시 저장 (저장 버튼 없음). 다른 설정값은 그대로 두고 이 값만 바꾼다
+    b.addEventListener("click", () => {
+      const v = b.getAttribute("aria-checked") !== "true";
+      b.setAttribute("aria-checked", String(v)); b.classList.toggle("on", v);
+      const ok = saveSettings(Object.assign(getSettings(), { [key]: v }));
+      if (!ok) toast("저장소를 쓸 수 없어 이번 접속에서만 적용돼요", "warn");
+    });
+    return append(row, t, b);
   }
-  const snd = toggle("알림 소리", "새 위험 알림이 오면 소리로 알려요 (화면 설정만 저장돼요)", s.sound);
-  const ntf = toggle("브라우저 알림", "탭이 숨겨져 있어도 알려요 (화면 설정만 저장돼요)", s.notify);
-  const save = btn("저장", "primary", () => {
-    const ok = saveSettings({ sound: snd.get(), notify: ntf.get() });
-    toast(ok ? "설정을 저장했어요" : "저장소를 쓸 수 없어 이번 접속에서만 적용돼요", ok ? "ok" : "warn");
-  });
-  append(form, snd.row, ntf.row, append(el("div", "btn-row"), save));
+  const snd = toggle("sound", "알림 소리", "새 위험 알림이 오면 소리로 알려요 (화면 설정만 저장돼요)", s.sound);
+  const ntf = toggle("notify", "브라우저 알림", "탭이 숨겨져 있어도 알려요 (화면 설정만 저장돼요)", s.notify);
+  append(form, snd, ntf);
   c1.appendChild(form);
   c1.appendChild(el("p", "muted note", "화면은 1초마다 자동으로 새로고침돼요."));
 

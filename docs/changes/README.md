@@ -15,6 +15,7 @@
 | 2026-12-11 | [2026-12-11-sidebar-tooltip.md](2026-12-11-sidebar-tooltip.md) | 사이드바 아이콘 말풍선 (글자 숨는 화면에서만) |
 | 2026-12-11 | [2026-12-11-bell-all-alerts.md](2026-12-11-bell-all-alerts.md) | 종 아이콘에 모든 알림 표시, 메시지 버튼·차단 규칙 카드 삭제 |
 | 2026-12-11 | [2026-12-11-blocks-table-align.md](2026-12-11-blocks-table-align.md) | 차단 관리 두 표의 칸을 위아래로 맞춤 |
+| 2026-12-11 | [2026-12-11-settings-autosave.md](2026-12-11-settings-autosave.md) | 설정 "표시" 제목·저장 버튼 삭제, 토글 즉시 저장 |
 
 ## 템플릿
 
