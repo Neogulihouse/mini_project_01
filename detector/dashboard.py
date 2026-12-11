@@ -806,7 +806,7 @@ def infra_status(conn=Depends(get_db)):
              "version": os.environ.get("DASHBOARD_VERSION", version), "checked_at": iso(now)},
             {"key": "detector", "name": "detector (FastAPI)", "role": "이상 감지 · REST API", "status": "ok",
              "latency_ms": db_ms, "version": version, "checked_at": iso(now)},
-            {"key": "db", "name": "DB", "role": "알림 · 사건 저장소",
+            {"key": "db", "name": "DB", "role": "알림 저장소",
              "status": "ok" if db_ms < 100 else "slow", "latency_ms": db_ms,
              "version": f"MySQL {db_version}", "checked_at": iso(now)},
             {"key": "collector", "name": "수집 CronJob", "role": "빗썸 시세 수집 (1분 주기)",

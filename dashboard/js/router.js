@@ -4,7 +4,6 @@ import { fmtHMS } from "./ui.js";
 export const ROUTES = {
   dashboard: { title: "대시보드", load: () => import("./views/dashboard.js") },
   alerts: { title: "알림", load: () => import("./views/alerts.js") },
-  cases: { title: "사건", load: () => import("./views/cases.js") },
   blocks: { title: "차단 관리", load: () => import("./views/blocks.js") },
   markets: { title: "종목 시세", load: () => import("./views/markets.js") },
   stats: { title: "통계", load: () => import("./views/stats.js") },

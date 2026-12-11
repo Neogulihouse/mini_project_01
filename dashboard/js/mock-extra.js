@@ -73,40 +73,6 @@ export function buildAlerts() {
   });
 }
 
-const CASE_TEXT = {
-  price_up: "시세 급변(상승)", price_down: "시세 급변(하락)", volume: "거래량 급증", block: "대량 거래 차단 발동"
-};
-export function buildCases() {
-  const alerts = buildAlerts();
-  const groups = {};
-  alerts.forEach(a => {
-    const k = a.market + "|" + a.created_at.slice(0, 10);
-    (groups[k] = groups[k] || []).push(a);
-  });
-  const rank = { info: 1, caution: 2, warning: 3, danger: 4 };
-  const list = Object.keys(groups).map(k => groups[k]).filter(g => g.length >= 2)
-    .sort((a, b) => new Date(b[0].created_at) - new Date(a[0].created_at)).slice(0, 6);
-  const seeds = [
-    ["investigating", "도지코인 급등 구간에서 대량 거래자 차단. 시세 조작 여부 조사 중."],
-    ["investigating", "이더리움 급락과 함께 거래량 증가. 일시적 변동성 여부 확인 중."],
-    ["closed", "급등 후 급락 패턴. 차단 사용자 2명 정상 해제, 추가 조치 없음."],
-    ["closed", "경고 → 위험 단계로 연속 상승. 차단 발동 후 시세 안정."],
-    ["closed", "소폭 급등과 거래량 증가. 오탐 판정으로 종결."],
-    ["closed", "이더리움 급락 연속 알림. 시장 전반 하락으로 확인."]
-  ];
-  return list.map((g, i) => {
-    const sorted = g.slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-    const top = sorted.reduce((m, a) => (rank[a.stage] > rank[m] ? a.stage : m), "info");
-    return {
-      case_id: "CASE-" + String(12 - i).padStart(3, "0"), market: g[0].market, top_stage: top,
-      alert_ids: sorted.map(a => a.alert_id), status: seeds[i][0], assignee: PEOPLE[i % 3],
-      created_at: sorted[0].created_at, summary: seeds[i][1],
-      memo: i === 0 ? "차단 대상 user_1**, user_0** 거래 패턴 확인 필요." : "",
-      timeline: sorted.map(a => ({ at: a.created_at, text: CASE_TEXT[a.type] + " · " + a.value, kind: a.type, alert_id: a.alert_id }))
-    };
-  });
-}
-
 export function buildBlockHistory() {
   const rows = [];
   const users = ["user_1**", "user_0**", "user_4**", "user_7**", "user_2**", "user_9**"];
@@ -176,7 +142,7 @@ export function buildInfra() {
     services: [
       { key: "dashboard", name: "dashboard (nginx)", role: "정적 화면 · API 프록시", status: "ok", latency_ms: 4, version: "v1.3.0", checked_at: t + "26+09:00" },
       { key: "detector", name: "detector (FastAPI)", role: "이상 감지 · REST API", status: "ok", latency_ms: 38, version: "v0.9.4", checked_at: t + "26+09:00" },
-      { key: "db", name: "DB", role: "알림 · 사건 저장소", status: "slow", latency_ms: 142, version: "PostgreSQL 16.4", checked_at: t + "27+09:00" },
+      { key: "db", name: "DB", role: "알림 저장소", status: "slow", latency_ms: 142, version: "PostgreSQL 16.4", checked_at: t + "27+09:00" },
       { key: "collector", name: "수집 CronJob", role: "빗썸 시세 수집 (1분 주기)", status: "ok", latency_ms: 910, version: "v0.9.4", checked_at: t + "01+09:00" }
     ],
     collector: { source: "빗썸 Public API", last_collected_at: "2026-12-10T17:39:01+09:00", success_rate_24h: 99.4, next_run_at: "2026-12-10T17:40:00+09:00" },
