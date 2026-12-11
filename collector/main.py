@@ -5,7 +5,7 @@
   python main.py tick    현재가 1회 수집 + 급등락 판정 (쿠버네티스 CronJob: 1분마다)
   python main.py daily    일 캔들 저장 + 전날 거래량 급증 판정 (CronJob: 매일 00:05 KST)
   python main.py loop     로컬 테스트용. tick을 1분마다, daily를 하루 1번 계속 실행
-  python main.py replay --csv <분별 CSV> --market KRW-DOGE --date 2026-12-05 [--time end-now|live --speed 1]
+  python main.py replay --csv <분별 CSV> --market KRW-DOGE --date 2026-12-05 [--time yesterday|end-now|live --speed 1]
                           실제 과거 1분 데이터(레포 API/ 폴더 CSV)를 재생해 알림을 만든다 (시연용)
   python main.py load-daily-csv --csv <하루 단위 CSV> --market KRW-BTC
                           실제 과거 일 캔들을 daily_candles에 넣는다 (차단 기준 7일 평균용)
@@ -24,6 +24,7 @@ import rules
 KST = timezone(timedelta(hours=9))
 MARKETS = os.environ.get("MARKETS", "KRW-BTC,KRW-ETH,KRW-DOGE").split(",")
 SUSTAIN_WINDOW = timedelta(minutes=2)  # 직전 수집이 이보다 오래됐으면 지속으로 보지 않는다
+SLA = timedelta(minutes=int(os.environ.get("SLA_MINUTES", "30")))  # 알림 처리 기한 (due_at)
 
 log = logging.getLogger("collector")
 
@@ -49,9 +50,10 @@ def insert_alert_once_per_day(cur, market, alert_type, level, measured_value, de
     if cur.fetchone():
         return None
     cur.execute(
-        """INSERT INTO alerts (market, alert_type, level, measured_value, status, detected_at)
-           VALUES (%s, %s, %s, %s, 'OPEN', %s)""",
-        (market, alert_type, level, round(measured_value, 2), detected_at),
+        """INSERT INTO alerts (market, alert_type, level, measured_value, status, detected_at, due_at)
+           VALUES (%s, %s, %s, %s, 'OPEN', %s, %s)""",
+        (market, alert_type, level, round(measured_value, 2), detected_at,
+         detected_at + SLA),
     )
     log.info("알림 생성: %s %s %s %.2f%%", market, alert_type, level, measured_value)
     return cur.lastrowid
@@ -220,6 +222,7 @@ def run_replay(csv_path, market, target_date, speed, time_mode):
     전일 종가 = CSV에서 전날 마지막 1분 가격. source='CSV'로 저장한다.
     가격·변화율은 그대로 두고, 저장하는 시각만 time_mode에 따라 바꾼다.
       original : CSV 원래 시각 그대로
+      yesterday: 날짜만 어제로 바꾸고 시각은 그대로 (항상 '최근 7일'에 들어가고 결과가 매번 같음. 테스트용)
       end-now  : 그날 마지막 1분이 지금이 되도록 통째로 옮긴다 (최근 24시간에 잡힘, 미래 시각 없음)
       live     : 처리하는 순간의 현재 시각으로 저장 (--speed 1 이상. 대시보드가 실시간으로 바뀌는 시연용)
     speed: 1분 데이터 1개당 대기 초 (0이면 즉시 전부 처리).
@@ -237,7 +240,12 @@ def run_replay(csv_path, market, target_date, speed, time_mode):
         raise SystemExit(f"{day - timedelta(days=1)} 데이터가 없어 전일 종가를 구할 수 없습니다")
     prev_close = prev_rows[-1]
     day_rows = [(t, p) for t, p in rows if t.date() == day]
-    offset = now_kst_minute() - day_rows[-1][0] if time_mode == "end-now" else timedelta(0)
+    if time_mode == "end-now":
+        offset = now_kst_minute() - day_rows[-1][0]
+    elif time_mode == "yesterday":
+        offset = timedelta(days=(datetime.now(KST).date() - timedelta(days=1) - day).days)
+    else:
+        offset = timedelta(0)
 
     log.info("재생 시작: %s %s (%d분, 전일 종가 %s, 시각 %s)",
              market, day, len(day_rows), prev_close, time_mode)
@@ -271,8 +279,9 @@ def main():
     replay.add_argument("--date", required=True, help="재생할 날짜 YYYY-MM-DD")
     replay.add_argument("--speed", type=float, default=0, help="1분 데이터당 대기 초")
     replay.add_argument("--time", dest="time_mode", default="original",
-                        choices=["original", "end-now", "live"],
-                        help="저장 시각: original(CSV 그대로) / end-now(마지막 1분=지금) / live(실시간)")
+                        choices=["original", "yesterday", "end-now", "live"],
+                        help="저장 시각: original(CSV 그대로) / yesterday(날짜만 어제로) / "
+                             "end-now(마지막 1분=지금) / live(실시간)")
     load = sub.add_parser("load-daily-csv")
     load.add_argument("--csv", required=True)
     load.add_argument("--market", required=True)

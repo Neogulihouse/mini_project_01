@@ -1,328 +1,252 @@
 # 백엔드(detector) API 명세
 
-대시보드 연동용. 예시 응답은 레포 `API/` 폴더 CSV(12/5 실제 데이터)와 더미 거래로 실제 서버에서 받은 값이다.
+**대시보드(`dashboard/`)가 기준이다.** 주소·필드 이름·값 형식은 `dashboard/js/api.js`, `views/*.js`, `mock.js`, `mock-extra.js`가 기대하는 모양 그대로다. 예시 응답은 레포 `API/` 폴더 CSV(12/5 실제 데이터)와 더미 거래로 실제 서버에서 받은 값이다.
 
 ## 기본
 | 항목 | 값 |
 |---|---|
-| 주소 (로컬) | `http://localhost:8000` |
-| 문서 화면 | `http://localhost:8000/docs` (모든 API를 눌러서 호출 가능) |
-| 형식 | JSON, UTF-8 |
-| CORS | 모든 출처 허용 (`file://`로 연 html이나 다른 포트의 화면에서도 호출 가능) |
-| 인증 | 없음 |
+| 대시보드 화면 (로컬) | `http://localhost:8000/` (detector가 `dashboard/` 폴더를 같이 서빙) |
+| API 주소 (로컬) | `http://localhost:8000/api/...` (화면과 같은 주소라 상대 경로 `/api/...` 그대로 동작) |
+| API 문서 화면 | `http://localhost:8000/docs` |
+| 형식 / 인증 | JSON, UTF-8 / 없음 |
 
 ### ⚠ 주의사항
-- **아직 안 정한 것** (바뀔 수 있음)
-  - 차단 알림 단계: 지금은 임시로 `DANGER`(위험)로 들어간다.
-  - 차단 사용자 카드: 인원(`blocked_users_today`)으로 할지 건수(`blocks_today`)로 할지 미정. API는 둘 다 내려 준다.
-  - 상단 빈 카드 2개: 무엇을 보여줄지 미정.
-- **새 알림·팝업은 몇 초마다 다시 불러서(polling) 확인하는 방식이다.** 서버가 먼저 알려 주는 기능(웹소켓)은 없다. 방법은 [GET /api/alerts](#get-apialerts) 아래 "새 알림 팝업" 참고.
+- **로컬에서는 `http://localhost:8000/`으로 화면을 연다.** `dashboard/index.html`을 파일로 직접 열거나 다른 포트로 띄우면 `/api`가 백엔드로 안 가고, 화면은 조용히 예시(mock) 데이터를 보여 준다. 상단에 예시 데이터 표시(`#status-badge`)가 뜨면 연결이 안 된 것이다.
+- **새 알림·팝업은 몇 초마다 다시 불러서(polling) 확인한다.** 서버가 먼저 알려 주는 기능(웹소켓)은 없다.
+- **로그인이 없다.** 상태 변경·메모·사건 처리를 한 사람은 요청에 `assignee`가 없으면 `진성현`(화면 코드의 `ME`, 환경변수 `DEFAULT_ASSIGNEE`)으로 기록된다.
+- **차단 규칙**: 위험 단계(±20%) 종목에서만 당일 누적 1% 이상이면 10분 차단 (화면 차단 관리 문구와 같음). 종목 단계 = 거래 직전 마지막 1분 시세 단계. 위험 단계가 아니면 1%를 넘어도 통과.
+- **아직 안 정한 것**: 차단 알림 단계(임시 `danger`).
 
-### 공통 규칙
-- **시각**: KST 기준, 시간대 표시 없는 ISO 문자열 `"2026-12-05T21:07:00"`. 변환 없이 한국 시각으로 표시하면 된다.
-- **금액**: 원 단위 숫자 (`1668405749.16`). 표시할 때 반올림·천 단위 콤마는 화면에서 처리.
-- **`signed_change_rate`**: 비율 (`-0.155392` = -15.54%). 화면에서 ×100.
-- **`measured_value`, `ratio_pct`**: 이미 % 단위 (`-15.48` = -15.48%, `1.0189` = 1.02%).
-- **응답 헤더 `X-Pod-Name`**: 응답한 서버(Pod) 이름. 인프라 단계에서 Pod가 늘어나는 걸 보여 줄 때 사용.
-
-### 코드값과 화면 표시
-| 필드 | 값 | 화면 표시 |
+### 값 형식
+| 항목 | 형식 | 예 |
 |---|---|---|
-| `alert_type` | `PRICE_UP` / `PRICE_DOWN` / `VOLUME` / `BLOCK` | 시세 급등 / 시세 급락 / 거래량 급증 / 대량 거래 차단 |
-| `level` (알림) | `INFO` / `CAUTION` / `WARNING` / `DANGER` | 정보 / 주의 / 경고 / 위험 |
-| `level` (시세) | `NORMAL` / `CAUTION` / `WARNING` / `DANGER` | 정상 / 주의(±8%) / 경고(±15%) / 위험(±20%) |
-| `status` (알림) | `OPEN` (현재 항상 이 값) | 미처리 |
-| `status` (거래) | `ACCEPTED` / `REJECTED` | 통과 / 거절 |
-| `ask_bid` | `ASK` / `BID` | 매도 / 매수 |
-| `source` (시세) | `API` / `CSV` | 빗썸 실시간 / 과거 데이터 재생 |
+| 시각 | KST, 시간대 포함 ISO | `"2026-12-05T21:07:00+09:00"` |
+| 알림 번호 / 사건 번호 | 문자열 | `"ALT-0042"` / `"CASE-012"` |
+| 알림 유형 `type` | `price_up` / `price_down` / `volume` / `block` | |
+| 단계 `stage` | `normal`(시세만) / `info` / `caution` / `warning` / `danger` | |
+| 알림 상태 `status` | `open` / `checking` / `done` / `false_positive` | 미처리 / 확인 중 / 조치 완료 / 오탐 종결 |
+| 사건 상태 | `investigating` / `closed` | 조사 중 / 종결 |
+| 알림 값 `value` | 문자열 | 급등락·거래량 `"+21.40%"`, 차단 `"1.42%"` |
+| `signed_change_rate` | 비율 | `-0.155392` = -15.54% |
+| `ratio_pct`, 오탐률, SLA | 이미 % | `1.06` = 1.06% |
+| 금액 | 원 단위 숫자 | `1668405749.16` |
 
-> 차단 알림(`BLOCK`)의 `level`은 임시로 `DANGER`. 확정되면 바뀔 수 있다.
+모든 응답 헤더에 `X-Pod-Name`(응답한 서버 이름)이 붙는다.
 
 ---
 
 ## 목록
-| 메서드 | 주소 | 화면에서 쓰는 곳 |
+| 메서드 | 주소 | 화면 |
 |---|---|---|
-| GET | [/api/dashboard/summary](#get-apidashboardsummary) | 상단 숫자 카드 |
-| GET | [/api/alerts](#get-apialerts) | 최근 알림 표 (알림·사건 통합) |
-| GET | [/api/stats/levels](#get-apistatslevels) | 단계별 도넛 차트 |
-| GET | [/api/stats/daily](#get-apistatsdaily) | 최근 7일 일별 차트 |
-| GET | [/api/markets](#get-apimarkets) | 종목 시세 카드, 차단 기준 금액 |
-| GET | [/api/markets/{market}/tickers](#get-apimarketsmarkettickers) | 종목 시세 그래프 |
-| GET | [/api/blocks](#get-apiblocks) | 차단 관리 / 차단 팝업 |
-| GET | [/api/trades](#get-apitrades) | 거래 기록 |
-| POST | [/api/trades](#post-apitrades) | 거래 접수 (더미 생성기·시연용) |
-| GET | [/health](#get-health-get-healthdb), [/health/db](#get-health-get-healthdb) | 서버 상태 |
+| GET | [/api/summary](#get-apisummary) | 대시보드 상단 카드 4개 |
+| GET | [/api/markets](#get-apimarkets) | 대시보드·종목 시세 카드 |
+| GET | [/api/alerts](#get-apialerts) | 대시보드 최근 알림(`limit=10`), 알림·사건 화면(`limit=100`) |
+| PATCH | [/api/alerts/{alert_id}](#patch-apialertsalert_id) | 알림 상세: 상태 변경·메모 저장 |
+| GET | [/api/alerts/daily](#get-apialertsdaily) | 대시보드 일별 적출 알림 |
+| GET | [/api/alerts/stages](#get-apialertsstages) | 대시보드 단계별 알림 분포 도넛 |
+| GET | [/api/blocks/active](#get-apiblocksactive) | 대시보드·차단 관리: 진행 중 차단 |
+| GET | [/api/blocks/history](#get-apiblockshistory) | 차단 관리: 차단 이력 |
+| POST | [/api/blocks/{user}/release](#post-apiblocksuserrelease) | 차단 관리: 수동 해제 |
+| GET | [/api/cases](#get-apicases), [/api/cases/{case_id}](#get-apicases) | 사건 목록·상세 |
+| PATCH | [/api/cases/{case_id}](#patch-apicasescase_id) | 사건 메모 저장·종결·재개 |
+| GET | [/api/markets/{market}/history](#get-apimarketsmarkethistory) | 종목 시세: 7일 가격·거래량·일자별 표 |
+| GET | [/api/stats](#get-apistats) | 통계 화면 |
+| GET | [/api/infra/status](#get-apiinfrastatus) | 인프라 상태 화면 |
+| POST/GET | [/api/trades](#post-apitrades) | 거래 접수(더미 생성기·시연) / 거래 기록 |
+| GET | /api/markets/{market}/tickers, /health, /health/db | 1분 시세 원본 / 서버 상태 |
 
 ---
 
-## GET /api/dashboard/summary
-상단 카드용 숫자. 파라미터 없음.
+## GET /api/summary
+이번 주 = 오늘 포함 최근 7일, 지난주 = 그 전 7일.
 
 | 필드 | 의미 |
 |---|---|
-| `as_of` | 계산 시각 |
-| `alerts_today` | 오늘(KST 0시~) 알림 수 |
-| `alerts_today_by_type` | 오늘 알림 수, 유형별 |
-| `alerts_this_week` | 최근 7일(오늘 포함) 알림 수 |
-| `alerts_prev_week` | 그 전 7일 알림 수 (전주 대비 비교용) |
-| `open_alerts` | 미처리 알림 수 (현재 전체 알림 수와 같음) |
-| `blocked_users_today` | 오늘 차단된 사용자 수 (인원) |
-| `blocks_today` | 오늘 차단 건수 |
-| `blocked_users_now` | 지금 차단 중인 사용자 수 |
+| `week_alerts`, `week_alerts_delta_pct` | 이번 주 알림 수, 지난주 대비 증감률(%, 정수. 지난주 0이면 100 또는 0) |
+| `blocked_users`, `blocked_users_delta` | 이번 주 차단된 사용자 수(인원), 지난주 대비 차이(명) |
+| `false_positive_rate`, `false_positive_delta_pp` | 오탐률 = 오탐 종결 ÷ (조치 완료 + 오탐 종결), 지난주 대비 %p. 종결된 알림이 없으면 0 |
+| `sla_rate`, `sla_target` | SLA 준수율 = 기한(발생 + 30분) 안에 종결 ÷ (종결됐거나 기한이 지난 알림). 대상이 없으면 100. 목표 95 |
+| `alerts_today`, `blocked_users_now`, `as_of` | 참고값 (화면에서 아직 안 씀) |
 
 ```json
-{
-  "as_of": "2026-12-11T10:27:48",
-  "alerts_today": 3,
-  "alerts_today_by_type": {"PRICE_UP": 0, "PRICE_DOWN": 0, "VOLUME": 0, "BLOCK": 3},
-  "alerts_this_week": 10,
-  "alerts_prev_week": 0,
-  "open_alerts": 10,
-  "blocked_users_today": 3,
-  "blocks_today": 3,
-  "blocked_users_now": 0
-}
+{"week_alerts": 9, "week_alerts_delta_pct": 100, "blocked_users": 2, "blocked_users_delta": 2,
+ "false_positive_rate": 50.0, "false_positive_delta_pp": 50.0, "sla_rate": 0.0, "sla_target": 95.0,
+ "alerts_today": 2, "blocked_users_now": 1, "as_of": "2026-12-11T11:13:34+09:00"}
 ```
-
-## GET /api/alerts
-알림 목록, 최신순. 급등락·거래량·차단 알림이 모두 여기 나온다.
-
-| 파라미터 | 기본값 | 설명 |
-|---|---|---|
-| `limit` | 20 | 최대 200 |
-| `offset` | 0 | 페이지 넘김 |
-| `alert_type` | (전체) | `PRICE_UP` / `PRICE_DOWN` / `VOLUME` / `BLOCK` |
-| `level` | (전체) | `INFO` / `CAUTION` / `WARNING` / `DANGER` |
-| `market` | (전체) | `KRW-BTC` 등 |
-| `days` | (전체 기간) | 최근 N일 (1~90, 오늘 포함) |
-
-- `total`: 조건에 맞는 전체 개수 (페이지 계산용)
-- `alert_code`: 화면 표시용 번호 `ALT-0042`
-- `user_id`, `user_name`: 차단 알림일 때만 값이 있고, 나머지는 `null`
-
-예: `GET /api/alerts?limit=2`
-```json
-{
-  "total": 10,
-  "items": [
-    {
-      "alert_id": 10, "alert_code": "ALT-0010",
-      "market": "KRW-DOGE", "korean_name": "도지코인", "symbol": "D",
-      "user_id": 2, "user_name": "user_002",
-      "alert_type": "BLOCK", "level": "DANGER", "measured_value": 1.2326,
-      "status": "OPEN", "detected_at": "2026-12-11T10:10:52"
-    },
-    {
-      "alert_id": 2, "alert_code": "ALT-0002",
-      "market": "KRW-BTC", "korean_name": "비트코인", "symbol": "B",
-      "user_id": null, "user_name": null,
-      "alert_type": "PRICE_DOWN", "level": "WARNING", "measured_value": -15.48,
-      "status": "OPEN", "detected_at": "2026-12-05T21:07:00"
-    }
-  ]
-}
-```
-`measured_value` 의미: 급등락 = 전일 종가 대비 변화율(%), 거래량 = 7일 평균 대비 증가율(%), 차단 = 당일 누적 ÷ 7일 평균 일 거래대금(%).
-
-**새 알림 팝업**: 마지막으로 본 `alert_id`를 저장해 두고, 몇 초마다 `GET /api/alerts?limit=5`를 불러 그보다 큰 `alert_id`가 있으면 팝업을 띄운다.
-
-## GET /api/stats/levels
-최근 N일 알림 개수를 단계별로 센다. 도넛에 차단 알림을 넣을지는 화면에서 `by_type_level`로 골라서 그리면 된다.
-
-| 파라미터 | 기본값 | 설명 |
-|---|---|---|
-| `days` | 7 | 1~90, 오늘 포함 |
-
-```json
-{
-  "since": "2026-12-05T00:00:00",
-  "by_level": {"INFO": 0, "CAUTION": 3, "WARNING": 3, "DANGER": 4},
-  "by_type_level": [
-    {"alert_type": "PRICE_DOWN", "level": "CAUTION", "count": 3},
-    {"alert_type": "PRICE_DOWN", "level": "WARNING", "count": 3},
-    {"alert_type": "PRICE_DOWN", "level": "DANGER", "count": 1},
-    {"alert_type": "BLOCK", "level": "DANGER", "count": 3}
-  ]
-}
-```
-
-## GET /api/stats/daily
-최근 N일 날짜별·유형별 알림 수. 날짜 오름차순, 알림 없는 날도 0으로 들어 있다.
-
-| 파라미터 | 기본값 | 설명 |
-|---|---|---|
-| `days` | 7 | 1~90, 오늘 포함 |
-
-예: `GET /api/stats/daily?days=2`
-```json
-[
-  {"date": "2026-12-10", "PRICE_UP": 0, "PRICE_DOWN": 0, "VOLUME": 0, "BLOCK": 0, "total": 0},
-  {"date": "2026-12-11", "PRICE_UP": 0, "PRICE_DOWN": 0, "VOLUME": 0, "BLOCK": 3, "total": 3}
-]
-```
+> 12/5 CSV 알림은 처리 기한(30분)이 지났는데 아직 미처리라 SLA가 0%로 나온다. 정상 계산이다.
 
 ## GET /api/markets
-종목별 최신 1분 시세 + 차단 기준. 파라미터 없음. 종목 3개(BTC, DOGE, ETH) 배열.
+종목 3개(BTC, ETH, DOGE 순). 시세가 아직 없으면 `trade_price` 0(화면: 가격 미수집), `stage` `normal`.
+```json
+[{"market": "KRW-BTC", "name": "비트코인", "symbol": "B",
+  "trade_price": 59229000.0, "prev_closing_price": 70126000.0, "signed_change_rate": -0.155392, "stage": "warning",
+  "collected_at": "2026-12-05T23:59:00+09:00", "source": "CSV",
+  "avg_trade_price_7d": 166840574916.14, "block_threshold": 1668405749.16}]
+```
+`avg_trade_price_7d`(7일 평균 일 거래대금), `block_threshold`(차단 기준 = 그 1%)는 더미 거래 생성기가 쓴다.
 
-| 필드 | 의미 |
+## GET /api/alerts
+알림 **배열**, 최신순.
+
+| 파라미터 | 기본값 | 설명 |
+|---|---|---|
+| `limit` / `offset` | 100 / 0 | 최대 1000 |
+| `market`, `type`, `stage`, `status` | (전체) | 선택 필터 (화면은 안 쓰고 받은 뒤 직접 거른다) |
+
+```json
+[{
+  "alert_id": "ALT-0002", "market": "KRW-BTC", "type": "price_down", "stage": "warning",
+  "value": "-15.48%", "measured_value": -15.48, "status": "done",
+  "created_at": "2026-12-05T21:07:00+09:00",
+  "detail": {"prev_close": 70126000.0, "price": 59270000.0, "rule": "전일 종가 대비 -15.48% → ±15% 초과 → 경고"},
+  "assignee": "진성현", "user": null, "memo": "급락 확인, 시장 전반 하락",
+  "history": [
+    {"at": "2026-12-05T21:07:00+09:00", "action": "알림 발생 (자동 감지)", "by": "detector"},
+    {"at": "2026-12-11T11:13:34+09:00", "action": "확인 시작", "by": "진성현"},
+    {"at": "2026-12-11T11:13:34+09:00", "action": "조치 완료", "by": "진성현"},
+    {"at": "2026-12-11T11:13:34+09:00", "action": "메모 추가", "by": "진성현"}
+  ]
+}]
+```
+- `detail.price`, `detail.prev_close`: 알림 시각 직전 1분 시세
+- `user`: 차단 알림일 때 차단된 사용자, 나머지는 `null`. 차단 알림 `rule`은 `"user_001: 위험 단계 종목에서 당일 누적 거래대금이 ..."`
+- `assignee`: 아직 아무도 처리하지 않았으면 `null` (화면: 미지정)
+
+## PATCH /api/alerts/{alert_id}
+알림 상세의 상태 변경·메모 저장. `alert_id`는 `ALT-0042`. 바뀐 알림 전체를 돌려준다(`GET /api/alerts` 한 건과 같은 모양).
+
+```json
+{"status": "done", "memo": "처리 내용", "assignee": "진성현"}
+```
+| 필드 | 설명 |
 |---|---|
-| `trade_price` | 최신 현재가 (원) |
-| `prev_closing_price` | 전일 종가 |
-| `signed_change_rate` | 전일 종가 대비 변화율 (비율, ×100 하면 %) |
-| `level` | 시세 단계 |
-| `collected_at` | 시세 수집 시각 |
-| `avg_trade_price_7d` | 7일 평균 일 거래대금 (원) |
-| `block_threshold` | 차단 기준 금액 = 7일 평균 × 1% |
+| `status` | `open` / `checking` / `done` / `false_positive`. 바뀌면 이력에 `확인 시작` / `조치 완료` / `오탐 종결` / `미처리로 변경` |
+| `memo` | 바뀌고 비어 있지 않으면 이력에 `메모 추가` |
+| `assignee` | 선택. 비우면 `진성현`. 처음 처리할 때 담당자로 지정된다 |
 
-시세나 일 캔들이 아직 없으면 해당 필드가 `null`이다.
+- `done`·`false_positive`가 되면 종결 시각이 기록되어 오탐률·평균 처리 시간·SLA에 들어간다.
+- 없는 알림 404, 잘못된 상태 값 422.
 
+## GET /api/alerts/daily
+`days`(기본 7, 오늘 포함). 날짜 오름차순, 알림 없는 날은 0.
 ```json
-[
-  {
-    "market": "KRW-BTC", "korean_name": "비트코인", "symbol": "B",
-    "trade_price": 59229000.0, "prev_closing_price": 70126000.0,
-    "signed_change_rate": -0.155392, "level": "WARNING",
-    "collected_at": "2026-12-05T23:59:00", "source": "CSV",
-    "avg_trade_price_7d": 166840574916.1412, "avg_days": 7,
-    "block_threshold": 1668405749.161412
-  }
-]
+[{"date": "2026-12-05", "count": 7}, {"date": "2026-12-06", "count": 0}, "...", {"date": "2026-12-11", "count": 2}]
 ```
 
-## GET /api/markets/{market}/tickers
-한 종목의 최근 N분 1분 시세, 시간 오름차순. 기준은 그 종목의 **가장 최근 수집 시각**이다.
-
-| 파라미터 | 기본값 | 설명 |
-|---|---|---|
-| `market` (주소) | - | `KRW-BTC` / `KRW-ETH` / `KRW-DOGE` |
-| `minutes` | 60 | 1~1440 |
-
-예: `GET /api/markets/KRW-BTC/tickers?minutes=3`
+## GET /api/alerts/stages
+최근 `days`(기본 7)일. `caution`·`warning`·`danger`는 **시세 급등락 알림만**(도넛 라벨이 ±8/15/20%), `volume`은 거래량 급증. 차단 알림은 넣지 않는다.
 ```json
-[
-  {"trade_price": 59137000.0, "signed_change_rate": -0.156704, "level": "WARNING", "collected_at": "2026-12-05T23:57:00"},
-  {"trade_price": 59105000.0, "signed_change_rate": -0.15716, "level": "WARNING", "collected_at": "2026-12-05T23:58:00"}
-]
+{"caution": 3, "warning": 3, "danger": 1, "volume": 0}
 ```
 
-## GET /api/blocks
-차단 기록, 최신순.
-
-| 파라미터 | 기본값 | 설명 |
-|---|---|---|
-| `active` | false | `true`면 지금 차단 중인 것만 |
-| `limit` | 50 | 최대 500 |
-
+## GET /api/blocks/active
+진행 중인 차단, 해제 시각 빠른 순.
 ```json
-[
-  {
-    "block_id": 3, "user_id": 2, "user_name": "user_002",
-    "market": "KRW-DOGE", "alert_id": 10,
-    "today_amount": 93404469.0, "threshold_amount": 75775341.58,
-    "started_at": "2026-12-11T10:10:52", "ended_at": "2026-12-11T10:20:52",
-    "is_active": false,
-    "message": "user_002의 거래가 차단되었습니다."
-  }
-]
+[{"block_id": 2, "user": "user_002", "user_id": 2, "market": "KRW-DOGE", "ratio_pct": 1.06,
+  "blocked_at": "2026-12-11T11:13:22+09:00", "blocked_until": "2026-12-11T11:23:22+09:00",
+  "message": "user_002의 거래가 차단되었습니다."}]
 ```
-- `today_amount`: 차단 시점 당일 누적 거래대금, `threshold_amount`: 차단 기준 금액
-- `message`를 그대로 화면에 표시하면 된다.
+- `user`는 가리지 않은 이름(`user_002`). 수동 해제 주소에 그대로 쓴다.
+- `ratio_pct` = 당일 누적 ÷ 7일 평균 일 거래대금(%)
 
-## GET /api/trades
-거래 기록, 최신순.
-
-| 파라미터 | 기본값 | 설명 |
-|---|---|---|
-| `limit` | 50 | 최대 500 |
-| `user_id` | (전체) | 특정 사용자만 |
-| `status` | (전체) | `ACCEPTED` / `REJECTED` |
-
+## GET /api/blocks/history
+끝난 차단, 최신순. `limit`(기본 20).
 ```json
-[
-  {
-    "trade_id": 304, "user_id": 13, "user_name": "user_013",
-    "market": "KRW-ETH", "ask_bid": "BID", "trade_amount": 4145164.0,
-    "traded_at": "2026-12-11T10:10:57", "status": "ACCEPTED", "reject_reason": null
-  }
-]
+[{"block_id": 1, "user": "user_001", "user_id": 1, "market": "KRW-DOGE", "ratio_pct": 1.06,
+  "blocked_at": "2026-12-11T11:13:22+09:00", "released_at": "2026-12-11T11:13:34+09:00", "reason": "manual"}]
 ```
+`reason`: 10분을 채우고 끝났으면 `auto`(자동 만료), 그 전에 끝났으면 `manual`(수동 해제).
+
+## POST /api/blocks/{user}/release
+차단 수동 해제. `{user}`는 `user_001` 또는 user_id.
+```json
+요청 {"market": "KRW-DOGE"}          (비우면 그 사용자의 모든 진행 중 차단)
+응답 {"user": "user_001", "released": 1, "markets": ["KRW-DOGE"], "released_at": "2026-12-11T11:13:34+09:00"}
+```
+진행 중인 차단이 없으면 404. 해제하면 그 차단 알림의 처리 이력에 `차단 수동 해제`가 남는다.
+
+## GET /api/cases
+사건 = **같은 종목·같은 날 알림 2건 이상**. 목록을 부를 때 새 묶음이 있으면 자동으로 사건을 만든다. 최신순.
+`GET /api/cases/{case_id}`는 한 건(같은 모양).
+```json
+[{
+  "case_id": "CASE-001", "market": "KRW-BTC", "top_stage": "warning",
+  "alert_ids": ["ALT-0001", "ALT-0002"], "status": "closed", "assignee": "진성현",
+  "created_at": "2026-12-05T07:47:00+09:00",
+  "summary": "비트코인 12/05 알림 2건 (최고 경고): 시세 급락 2건",
+  "memo": "조사 메모",
+  "timeline": [
+    {"at": "2026-12-05T07:47:00+09:00", "text": "시세 급변(하락) · -8.74%", "kind": "price_down", "alert_id": "ALT-0001"},
+    {"at": "2026-12-05T21:07:00+09:00", "text": "시세 급변(하락) · -15.48%", "kind": "price_down", "alert_id": "ALT-0002"}
+  ]
+}]
+```
+- `summary`: 직접 적은 게 없으면 알림으로 자동 작성
+- `assignee`: 아무도 안 맡았으면 `"미지정"`
+
+## PATCH /api/cases/{case_id}
+```json
+{"status": "closed", "memo": "조사 메모", "summary": "직접 쓴 요약", "assignee": "진성현"}
+```
+모두 선택. `status`는 `investigating` / `closed`. 담당자가 없으면 `assignee`(기본 `진성현`)로 지정된다. 바뀐 사건 전체를 돌려준다.
+
+## GET /api/markets/{market}/history
+오늘 포함 최근 `days`(기본 7)일, 날짜 오름차순.
+```json
+[{"date": "2026-12-05", "open": 70126000.0, "close": 59229000.0, "high": 70366000.0, "low": 57201000.0,
+  "volume": 5555.09, "trade_value": 344444041459.04},
+ {"date": "2026-12-08", "open": 0, "close": 0, "high": 0, "low": 0, "volume": 0, "trade_value": 0}]
+```
+| 필드 | 출처 |
+|---|---|
+| `open` | 그날 일 캔들의 전일 종가 |
+| `close` | 다음 날 일 캔들의 전일 종가 → 없으면 그날 마지막 1분 시세 → 없으면 0 (화면: 미수집) |
+| `high`, `low` | 그날 1분 시세 최고·최저 (없으면 0) |
+| `volume`, `trade_value` | 일 캔들 누적 거래량·거래대금 (오늘처럼 캔들이 없으면 0) |
+
+> CSV만 넣은 상태에서는 12/8 이후가 0이다. `collector`의 `daily`(실제 빗썸)를 돌리면 채워진다.
+
+## GET /api/stats
+`days` = 7 또는 30 (화면 선택). KPI는 바로 이전 같은 길이 기간과 비교.
+```json
+{
+  "kpi": {"total_alerts": 9, "total_delta_pct": 100, "fp_rate": 50.0, "fp_delta_pp": 50.0,
+          "avg_handle_min": 8446.6, "avg_handle_delta_min": 8446.6, "sla_rate": 0.0, "sla_target": 95.0},
+  "daily": [{"date": "2026-12-05", "caution": 3, "warning": 3, "danger": 1, "volume": 0}, "..."],
+  "by_type": {"price_up": 0, "price_down": 7, "volume": 0, "block": 2},
+  "by_market": {"KRW-BTC": 3, "KRW-ETH": 2, "KRW-DOGE": 4},
+  "fp_trend": [{"date": "2026-12-05", "rate": 50.0}, "..."]
+}
+```
+- `daily`: 거래량 급증은 `volume`, 나머지(급등락·차단)는 단계별로 센다. 그래서 일별 합계 = `total_alerts`
+- `avg_handle_min`: 종결된 알림의 (종결 − 발생) 평균(분). 예시는 12/5 알림을 12/11에 처리해서 크게 나온 것
+- `fp_trend`: 그날 발생한 알림 중 종결된 것의 오탐률
+
+## GET /api/infra/status
+**로컬 단계에서는 이 서버가 직접 잴 수 있는 것만 실제 값이다.**
+- 실제 측정: DB 응답 시간·버전, 수집기 상태(마지막 `API` 시세가 2분 이내면 정상, 10분 이내면 지연, 그 외 장애), 24시간 수집 성공률(1분 수집 횟수 ÷ 1440)
+- 고정값·환경변수: dashboard 상태(`DASHBOARD_STATUS`, 기본 ok), HPA(현재 1, 최소 1, 최대 3, 목표 60%, CPU 0), 파드(이 서버 1개), 플랫폼(로컬 PC)
+- 인프라 단계(쿠버네티스)에서 실제 값으로 바꿀 예정
+
+필드는 `services[]`, `collector`, `hpa`, `pods[]`, `platform`. 모양은 `dashboard/js/mock-extra.js`의 `buildInfra()`와 같다.
 
 ## POST /api/trades
-거래 1건 접수 → 차단 판정. 대시보드 화면에서는 보통 안 쓰고, 더미 거래 생성기(`dummy/generate_trades.py`)와 시연에서 쓴다.
-
-요청
+거래 1건 접수 → 차단 판정 (더미 거래 생성기·시연용). **위험 단계 종목에서만** 차단한다.
 ```json
-{"user_id": 1, "market": "KRW-BTC", "ask_bid": "BID", "trade_amount": 700000000}
+요청 {"user_id": 1, "market": "KRW-DOGE", "ask_bid": "BID", "trade_amount": 30000000}
 ```
-| 필드 | 필수 | 설명 |
-|---|---|---|
-| `user_id` | O | 더미 사용자 1~100 (`dummy/seed_users.py`로 생성) |
-| `market` | O | `KRW-BTC` / `KRW-ETH` / `KRW-DOGE` |
-| `ask_bid` | O | `ASK` / `BID` |
-| `trade_amount` | O | 거래 금액(원), 0보다 커야 함 |
-| `traded_at` | X | 거래 시각. 비우면 서버 현재 시각 |
+| 결과 | 주요 필드 |
+|---|---|
+| 통과 | `"status": "ACCEPTED"`, `"ratio_pct": 0.6598`, `"market_level": "DANGER"` |
+| 통과 (위험 단계 아님) | `"status": "ACCEPTED"`, `"ratio_pct": 1.1987`, `"market_level": "WARNING"` (1%를 넘어도 통과) |
+| 차단 시작 (이 거래는 거절) | `"status": "REJECTED"`, `"blocked": true`, `"message": "user_001의 거래가 차단되었습니다."`, `"reject_reason": "대량 거래 차단 (위험 단계 종목, 당일 누적 80,000,000원 ≥ 기준 75,775,342원)"`, `"block": {"block_id", "alert_id", "market", "ended_at"}` |
+| 이미 차단 중 | `"status": "REJECTED"`, `"reject_reason": "차단 중 (11:23:22까지)"` |
 
-응답: 통과
-```json
-{
-  "trade_id": 305, "status": "ACCEPTED", "blocked": false, "message": null, "block": null,
-  "user_id": 50, "user_name": "user_050", "market": "KRW-ETH", "ask_bid": "BID",
-  "trade_amount": 3000000, "traded_at": "2026-12-11T10:27:48",
-  "today_amount": 3000000.0, "threshold_amount": 578913640.65, "ratio_pct": 0.0052,
-  "avg_days": 7, "reject_reason": null, "pod": "vm"
-}
-```
-응답: 차단 시작 (이 거래는 거절)
-```json
-{
-  "status": "REJECTED", "blocked": true,
-  "message": "user_001의 거래가 차단되었습니다.",
-  "reject_reason": "대량 거래 차단 (당일 누적 1,700,000,000원 ≥ 기준 1,668,405,749원)",
-  "ratio_pct": 1.0189,
-  "block": {"block_id": 1, "alert_id": 8, "market": "KRW-BTC", "ended_at": "2026-12-11T10:20:20"}
-}
-```
-응답: 이미 차단 중 (모든 종목 거절)
-```json
-{"status": "REJECTED", "blocked": true, "message": "user_001의 거래가 차단되었습니다.",
- "reject_reason": "차단 중 (10:20:20까지)", "ratio_pct": null}
-```
-(차단 응답도 통과 응답과 같은 필드를 모두 갖는다. 위는 주요 필드만 표시)
-
-## GET /health, GET /health/db
-| 주소 | 응답 | 용도 |
-|---|---|---|
-| `/health` | `{"status": "ok", "pod": "..."}` | 서버가 켜져 있는지 (DB 안 봄) |
-| `/health/db` | `{"status": "ok", "pod": "..."}` | DB 연결까지 되는지 |
-
----
+`GET /api/trades?limit=50&user_id=&status=ACCEPTED|REJECTED`: 거래 기록, 최신순.
 
 ## 에러
 | 코드 | 언제 | 응답 예 |
 |---|---|---|
-| 404 | 없는 사용자·종목으로 거래 | `{"detail": "user_id 999 없음"}` |
-| 422 | 파라미터 형식 오류 | `{"detail": [{"loc": ["body","ask_bid"], "msg": "Input should be 'ASK' or 'BID'", ...}]}` |
-| 500 | DB 꺼짐 등 서버 오류 | `Internal Server Error` |
-
-## 화면에서 호출 예 (JavaScript)
-```js
-const API = "http://localhost:8000";   // 인프라 단계에서는 "" (같은 주소의 /api로 nginx가 넘김)
-
-async function getJSON(path) {
-  const res = await fetch(API + path);
-  if (!res.ok) throw new Error(`${res.status} ${path}`);
-  return res.json();
-}
-
-const summary = await getJSON("/api/dashboard/summary");
-const alerts  = await getJSON("/api/alerts?limit=20");
-const levels  = await getJSON("/api/stats/levels?days=7");
-const daily   = await getJSON("/api/stats/daily?days=7");
-const markets = await getJSON("/api/markets");
-```
-
-## 아직 정하지 않은 것 (화면에 영향)
-- 차단 알림의 단계 라벨과 도넛 포함 여부 (현재 `DANGER`)
-- 차단 사용자 카드: 인원(`blocked_users_today`) vs 건수(`blocks_today`), API는 둘 다 준다
-- 상단 빈 카드 2개, 표의 상태 컬럼, "알림 5" 배지, 검색
+| 404 | 없는 알림·사건·사용자·종목, 진행 중 차단 없음 | `{"detail": "ALT-9999 없음"}` |
+| 422 | 값 형식 오류 | `{"detail": [{"loc": ["body","status"], "msg": "Input should be 'open', 'checking', 'done' or 'false_positive'", ...}]}` |
+| 500 | DB 꺼짐 등 | `Internal Server Error` (화면은 예시 데이터로 바뀜) |

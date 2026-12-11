@@ -2,8 +2,8 @@
 -- 우상향 가즈아!! (3조) - 가상자산 이상거래 상시감시 대시보드 DB
 -- DB  : MySQL 8.0 (Amazon RDS)
 -- 시간 : 모든 시각은 한국시간(KST) 기준으로 저장
--- 테이블 8개 : markets, tickers, daily_candles, users, trades,
---              staff, alerts, blocks
+-- 테이블 10개 : markets, tickers, daily_candles, users, trades,
+--               staff, alerts, blocks, alert_history, cases
 -- =====================================================================
 
 SET time_zone = '+09:00';
@@ -143,3 +143,37 @@ CREATE TABLE IF NOT EXISTS blocks (
   CONSTRAINT fk_blocks_market FOREIGN KEY (market)   REFERENCES markets (market),
   CONSTRAINT fk_blocks_alert  FOREIGN KEY (alert_id) REFERENCES alerts (alert_id)
 ) COMMENT = '차단 기록';
+
+-- ---------------------------------------------------------------------
+-- 9. alert_history : 알림 처리 이력 (대시보드 알림 상세 '처리 이력')
+--    알림 발생 자체는 alerts.detected_at으로 표시하고, 여기는 사람이 한 처리만 쌓는다
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS alert_history (
+  history_id  BIGINT       NOT NULL AUTO_INCREMENT,
+  alert_id    BIGINT       NOT NULL COMMENT '대상 알림',
+  action      VARCHAR(50)  NOT NULL COMMENT '확인 시작 / 조치 완료 / 오탐 종결 / 메모 추가 / 차단 수동 해제 등',
+  actor       VARCHAR(50)  NOT NULL COMMENT '처리한 사람 이름',
+  created_at  DATETIME     NOT NULL COMMENT '처리 시각 (KST)',
+  PRIMARY KEY (history_id),
+  KEY idx_history_alert (alert_id, created_at),
+  CONSTRAINT fk_history_alert FOREIGN KEY (alert_id) REFERENCES alerts (alert_id)
+) COMMENT = '알림 처리 이력';
+
+-- ---------------------------------------------------------------------
+-- 10. cases : 사건 (같은 종목·같은 날 알림 2건 이상을 하나로 묶음)
+--     목록 조회 때 백엔드가 자동으로 만들고, 상태·담당자·메모만 저장한다
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cases (
+  case_id     INT          NOT NULL AUTO_INCREMENT COMMENT '화면 표시: CASE-012',
+  market      VARCHAR(20)  NOT NULL COMMENT '종목 코드',
+  case_date   DATE         NOT NULL COMMENT '알림 발생 날짜 (KST)',
+  status      ENUM('INVESTIGATING','CLOSED') NOT NULL DEFAULT 'INVESTIGATING' COMMENT '조사 중 / 종결',
+  staff_id    INT          NULL COMMENT '담당자',
+  summary     VARCHAR(500) NULL COMMENT '요약 (비우면 백엔드가 알림으로 자동 작성)',
+  memo        VARCHAR(1000) NULL COMMENT '조사 메모',
+  created_at  DATETIME     NOT NULL COMMENT '첫 알림 시각 (KST)',
+  PRIMARY KEY (case_id),
+  UNIQUE KEY uq_cases_market_date (market, case_date),
+  CONSTRAINT fk_cases_market FOREIGN KEY (market)   REFERENCES markets (market),
+  CONSTRAINT fk_cases_staff  FOREIGN KEY (staff_id) REFERENCES staff (staff_id)
+) COMMENT = '사건';
