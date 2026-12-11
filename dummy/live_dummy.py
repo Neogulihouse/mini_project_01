@@ -25,6 +25,12 @@
       --ramp-min 3  --hold-min 6   (단계가 바뀌는 속도·유지 시간)
       --flip  (가끔 상승↔하락 방향을 바꿈. 범위 밖(0 근처)을 지나지 않고 바로 반대편으로 넘어감)
       --no-price (시세 엔진 끄기)  --no-trades (거래 엔진 끄기)  --seed  --duration 초
+      --keep  (시작할 때 이전 더미 데이터를 지우지 않음)
+      --quiet (거래 1건씩 찍는 로그를 끄고 큰손·차단·1분 요약만 보기)
+
+시작할 때 이전에 만든 더미 데이터를 모두 지우고 새로 시작한다 (--keep이면 안 지움).
+  지우는 것: dummy_prices, dummy_tickers, trades(거래), blocks(차단), 차단 알림(BLOCK)과 그 처리 이력
+  남기는 것: 실제 시세(tickers, latest.json), 급등락·거래량 알림, 일 캔들, 사용자(users), 담당자
 시세 엔진은 DB에 직접 쓰므로 DB 접속 정보(DB_HOST 등)가 필요하다. 거래 엔진은 API만 쓰므로 --api에 ALB 주소를 넣어도 된다.
 """
 import argparse
@@ -211,6 +217,36 @@ def price_loop(args, rng, levels):
         stop.wait(max(0.0, 1.0 - (time.time() - t0)))
 
 
+RESET_STEPS = [
+    # (설명, SQL) 외래 키 순서대로: 처리 이력 → 차단 → 차단 알림 → 거래 → 더미 가격
+    ("차단 알림 처리 이력", "DELETE h FROM alert_history h JOIN alerts a ON a.alert_id = h.alert_id "
+                            "WHERE a.alert_type = 'BLOCK'"),
+    ("차단", "DELETE FROM blocks"),
+    ("차단 알림", "DELETE FROM alerts WHERE alert_type = 'BLOCK'"),
+    ("거래", "DELETE FROM trades"),
+    ("더미 1분 이력", "DELETE FROM dummy_tickers"),
+    ("더미 현재가", "DELETE FROM dummy_prices"),
+]
+
+
+def reset_dummy_data():
+    """이전에 만든 더미 데이터를 모두 지운다. 실제 시세·급등락/거래량 알림·사용자는 그대로 둔다."""
+    conn = collector.db.get_connection()
+    try:
+        cur = conn.cursor()
+        counts = []
+        for name, sql in RESET_STEPS:
+            cur.execute(sql)
+            counts.append(f"{name} {cur.rowcount}")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    say("[초기화] 이전 더미 데이터 삭제: " + ", ".join(counts))
+
+
 # ─────────────────────────────
 # 거래 엔진 (API만 사용)
 # ─────────────────────────────
@@ -243,8 +279,35 @@ def dummy_levels(api):
     return {d["market"]: d["level"] for d in api.get("/api/dummy/prices") if d.get("fresh")}
 
 
-def report(res, stats, market, tag=""):
+def won(v):
+    """금액을 읽기 쉽게: 1.23억 / 45.6만원 / 7,800원."""
+    v = float(v)
+    if v >= 1e8:
+        return f"{v / 1e8:,.2f}억"
+    if v >= 1e4:
+        return f"{v / 1e4:,.1f}만원"
+    return f"{v:,.0f}원"
+
+
+def trade_log(res, whale=False):
+    """거래 1건 로그: 시각 사용자 종목 매수/매도 금액 → 결과 (판정에 쓴 더미 단계·변화율, 당일 누적 비율)."""
+    if res.get("market_level"):
+        dummy = f"더미 {LEVEL_KO.get(res['market_level'], res['market_level'])} {res['dummy_change_pct']:+.2f}%"
+    else:
+        dummy = "더미 가격 없음"
+    ratio = f", 누적 {float(res['ratio_pct']):.2f}%" if res.get("ratio_pct") is not None else ""
+    result = "통과" if res["status"] == "ACCEPTED" else "거절"
+    if res["status"] == "REJECTED" and res.get("reject_reason"):
+        result += f" ({res['reject_reason'].split(' (')[0]})"
+    say(f"[{'큰손 거래' if whale else '거래'}] {str(res['traded_at'])[11:19]} {res['user_name']} "
+        f"{res['market'][4:]} {'매수' if res['ask_bid'] == 'BID' else '매도'} {won(res['trade_amount'])} "
+        f"→ {result} ({dummy}{ratio})")
+
+
+def report(res, stats, market, tag="", whale=False, verbose=True):
     stats[res["status"]] += 1
+    if verbose:
+        trade_log(res, whale)
     if res["blocked"] and res.get("block", {}).get("alert_id"):
         stats["차단 발동"] += 1
         say(f"[차단] {res['message']} {market[4:]} 누적 {float(res['today_amount']) / 1e8:,.2f}억 "
@@ -281,7 +344,8 @@ def whale_burst(args, stats, busy, lock, engine_levels):
                     break
                 amount = int(avg[market] * rng.uniform(0.0035, 0.0045))
                 res = api.trade(user, market, rng.choice(["ASK", "BID"]), amount)
-                report(res, stats, market, f"(더미 단계 {res.get('market_level')}, {res.get('dummy_change_pct')}%)")
+                report(res, stats, market, f"(더미 단계 {res.get('market_level')}, {res.get('dummy_change_pct')}%)",
+                       whale=True, verbose=not args.quiet)
                 if res["blocked"]:
                     break
                 stop.wait(rng.uniform(2, 3))
@@ -316,7 +380,7 @@ def trade_loop(args, rng, levels):
             ratio = math.exp(rng.uniform(math.log(gdd.NORMAL_RATIO[0]), math.log(gdd.NORMAL_RATIO[1])))
             res = api.trade(rng.choice(normal_ids), market, rng.choice(["ASK", "BID"]),
                             max(1000, int(avg[market] * ratio)))
-            report(res, stats, market)
+            report(res, stats, market, verbose=not args.quiet)
         except Exception as ex:
             stats["오류"] += 1
             if stats["오류"] in (1, 5) or stats["오류"] % 30 == 0:
@@ -344,11 +408,16 @@ def main():
     ap.add_argument("--no-trades", action="store_true", help="거래 엔진 끄기")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--duration", type=int, default=0, help="실행 초 (0이면 Ctrl+C까지)")
+    ap.add_argument("--keep", action="store_true", help="시작할 때 이전 더미 데이터를 지우지 않음")
+    ap.add_argument("--quiet", action="store_true", help="거래 1건씩 찍는 로그를 끄고 차단·요약만 보기")
     args = ap.parse_args()
     if args.no_price and args.no_trades:
         raise SystemExit("둘 다 끄면 할 일이 없어요.")
-    if not args.no_price and "DB_PASSWORD" not in os.environ:
+    need_db = not args.no_price or not args.keep
+    if need_db and "DB_PASSWORD" not in os.environ:
         os.environ["DB_PASSWORD"] = getpass.getpass("MySQL 비밀번호 (입력해도 화면에 안 보여요): ")
+    if not args.keep:
+        reset_dummy_data()
     rng = random.Random(args.seed)
     levels = {}   # 시세 엔진 → 거래 엔진 (종목별 지금 더미 단계)
 
