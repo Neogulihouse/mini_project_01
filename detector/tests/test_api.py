@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import db  # noqa: E402
-from detector.main import app, now_kst  # noqa: E402
+from main import app, now_kst  # noqa: E402
 
 client = TestClient(app)
 

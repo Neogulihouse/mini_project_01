@@ -37,9 +37,9 @@
 - 종목: KRW-BTC, KRW-ETH, KRW-DOGE (환경변수 MARKETS로 변경 가능)
 
 ## 폴더
-- `backend/collector/`: 시세 수집 + 급등락·거래량 알림. 쿠버네티스 CronJob으로 돌린다 (`tick` 1분마다, `daily` 매일 00:05).
-- `backend/detector/`: FastAPI. 거래 접수(차단 판정) + 대시보드 조회 API. Deployment + HPA 대상.
-- `backend/dummy/`: 더미 사용자(seed_users.py), 더미 거래 생성기(generate_trades.py, API만 사용), Locust 부하 테스트(locustfile.py)
+- `collector/`: 시세 수집 + 급등락·거래량 알림. 쿠버네티스 CronJob으로 돌린다 (`tick` 1분마다, `daily` 매일 00:05).
+- `detector/`: FastAPI. 거래 접수(차단 판정) + 대시보드 조회 API. Deployment + HPA 대상.
+- `dummy/`: 더미 사용자(seed_users.py), 더미 거래 생성기(generate_trades.py, API만 사용), Locust 부하 테스트(locustfile.py)
 - `db/`: 스키마 (팀원 담당)
 - `API/`: 팀이 받아 둔 실제 과거 데이터 CSV. **수정 금지**
 
@@ -63,7 +63,7 @@
 ```
 set DB_HOST=localhost& set DB_USER=root& set DB_PASSWORD=...& set DB_NAME=coin_alert
 
-cd backend\collector
+cd collector
 pip install -r requirements.txt
 python main.py fetch                & rem DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
 python main.py tick                 & rem 실제 빗썸 1회 수집 + DB 저장

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-import collector.rules as rules  # noqa: E402
+import rules  # noqa: E402
 
 
 class PriceLevelTest(unittest.TestCase):
