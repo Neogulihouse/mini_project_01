@@ -10,15 +10,6 @@ export async function mount(root, ctx) {
   const removed = {}; // 로컬에서 수동 해제한 사용자|종목
   const localHist = [];
 
-  const rule = card();
-  rule.classList.add("rule-card");
-  const rt = el("div", "rule-head");
-  rt.appendChild(el("h2", "card-title", "차단 규칙"));
-  rt.appendChild(el("span", "chip caution", "팀 가정값"));
-  rule.appendChild(rt);
-  rule.appendChild(el("p", "rule-text", "위험 단계 종목에서 당일 누적 거래대금이 해당 종목 7일 평균 일거래대금의 1% 이상인 사용자 → 10분 차단"));
-  rule.appendChild(el("p", "muted", "법적 기준이 아니라 팀이 임의로 정한 값이에요. 변경은 백엔드 설정에서 해요."));
-
   const kpis = el("section", "kpi-row three", null, { "aria-label": "차단 통계" });
 
   const ac = card("진행 중 차단");
@@ -28,7 +19,7 @@ export async function mount(root, ctx) {
   const hc = card("차단 이력", "최근 20건");
   const ht = table([{ label: "사용자" }, { label: "종목" }, { label: "거래대금 비율", cls: "num" }, { label: "시작" }, { label: "해제" }, { label: "해제 사유" }], "차단 이력");
   hc.appendChild(ht.wrap);
-  append(root, rule, kpis, ac, hc);
+  append(root, kpis, ac, hc);
   at.tbody.appendChild(el("tr")).appendChild(loading());
 
   const remainCells = [];

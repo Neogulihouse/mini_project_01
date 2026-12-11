@@ -270,13 +270,8 @@ textarea.input { height: auto; padding: 10px 12px; width: 100%; resize: vertical
 .linked-item .id { font-weight: 700; color: var(--accent); }
 
 .kpi-row.three { grid-template-columns: repeat(3, 1fr); }
-.rule-card { margin-bottom: 16px; border-left: 4px solid var(--accent); }
-.rule-head { display: flex; align-items: center; gap: 10px; }
-.rule-head .card-title { margin: 0 0 10px; }
-.rule-text { margin: 0 0 6px; font-size: 15px; font-weight: 600; line-height: 1.6; }
-.rule-card .muted { margin: 0; font-size: 12px; }
 .row-gap { margin-bottom: 16px; }
-.kpi-row + .card, .card + .card, .rule-card + .kpi-row { margin-top: 0; }
+.kpi-row + .card, .card + .card { margin-top: 0; }
 #view > .card { margin-bottom: 16px; }
 
 .chart-row.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

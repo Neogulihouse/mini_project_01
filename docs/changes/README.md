@@ -13,6 +13,7 @@
 | 2026-12-11 | [2026-12-11-dashboard-realtime.md](2026-12-11-dashboard-realtime.md) | 차단 알림 실시간 표시, 1초 새로고침, 설정 정리 |
 | 2026-12-11 | [2026-12-11-sidebar-toggle.md](2026-12-11-sidebar-toggle.md) | 왼쪽 사이드바 열기/닫기 버튼, 상태 유지 |
 | 2026-12-11 | [2026-12-11-sidebar-tooltip.md](2026-12-11-sidebar-tooltip.md) | 사이드바 아이콘 말풍선 (글자 숨는 화면에서만) |
+| 2026-12-11 | [2026-12-11-bell-all-alerts.md](2026-12-11-bell-all-alerts.md) | 종 아이콘에 모든 알림 표시, 메시지 버튼·차단 규칙 카드 삭제 |
 
 ## 템플릿
 

@@ -1,8 +1,8 @@
-// 이상거래(차단) 알림: 사이드바 배지, 종 아이콘 점/패널, 새 알림 토스트
+// 모든 종류의 알림(급등락·거래량·차단): 사이드바 배지, 종 아이콘 점/패널, 새 알림 토스트
 import { getJSON } from "./api.js";
-import { el, clear, fmtHMS, toast } from "./ui.js";
+import { el, clear, fmtHMS, toast, MARKET_NAME, TYPE, STAGE } from "./ui.js";
 
-const KEY = "lastSeenBlockAlertId";
+const KEY = "lastSeenAlertId";
 const POLL_MS = 1000;
 const MAX_TOASTS = 3;
 
@@ -37,6 +37,13 @@ function unreadCount() {
   return items.filter(x => x.id > s).length;
 }
 
+function msgOf(a) {
+  if (a.type === "block") return a.user + "의 거래가 차단되었습니다.";
+  const name = MARKET_NAME[a.market] || a.market;
+  if (a.type === "volume") return name + " 거래량 급증 " + a.value;
+  return name + " " + (TYPE[a.type] || a.type) + " " + (STAGE[a.stage] || a.stage) + " " + a.value;
+}
+
 function hm(iso) { return fmtHMS(iso).slice(0, 5); }
 
 function updateBadges() {
@@ -57,7 +64,7 @@ function renderPanel() {
     const ul = el("ul", "bell-list", null, { "aria-label": "알림" });
     items.forEach(x => {
       const li = el("li", "bell-item" + (x.id > s ? " unread" : ""));
-      li.appendChild(el("div", "bell-msg", x.a.user + "의 거래가 차단되었습니다."));
+      li.appendChild(el("div", "bell-msg", msgOf(x.a)));
       li.appendChild(el("div", "bell-meta", x.a.market + " · " + hm(x.a.created_at)));
       ul.appendChild(li);
     });
@@ -93,7 +100,7 @@ async function poll() {
 }
 async function pollOnce() {
   if (document.hidden) return;
-  const r = await getJSON("/api/alerts?type=block&limit=10", () => []);
+  const r = await getJSON("/api/alerts?limit=10", () => []);
   if (r.source === "mock" || !Array.isArray(r.data)) return; // 실패하면 이전 상태 유지
   const list = r.data.map(a => ({ id: idOf(a), a })).filter(x => x.id > 0);
   list.sort((x, y) => y.id - x.id);
@@ -105,7 +112,7 @@ async function pollOnce() {
 
   items = list;
   maxId = newMax;
-  fresh.forEach(x => toast(x.a.user + "의 거래가 차단되었습니다.", "warn"));
+  fresh.forEach(x => (x.a.type === "block" || x.a.stage === "danger") ? toast(msgOf(x.a), "warn") : toast(msgOf(x.a)));
 
   if (isOpen()) { markAllRead(); renderPanel(); } // 패널이 열려 있으면 바로 읽음
   updateBadges();
