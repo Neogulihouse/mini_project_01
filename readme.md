@@ -110,3 +110,92 @@ mini_project_01/
 ```
 # 이상거래 예시
 ![이상거래 예시](이상거래예시.png)
+
+# 변경
+```
+mini_project_01/
+├── readme.md                     ← 프로젝트 소개, 기능 기준
+├── .gitignore                    ← tfstate, tfvars, .terraform/, __pycache__, .env 제외
+├── docs/                         ← 회의록, ERD, API 정리, 발표 자료
+│
+├── collector/                    ← ① 빗썸 데이터 수집
+│   ├── main.py                   (ticker 1분마다 / 일 캔들 하루 1번, 실행 모드 인자로 구분)
+│   ├── requirements.txt
+│   └── Dockerfile
+│
+├── detector/                     ← ② 탐지 + 차단 서버 (FastAPI, WAS 역할)
+│   ├── main.py                   (API 입구: POST /api/trades, GET /api/alerts 등)
+│   ├── rules.py                  (8·15·20% 단계, 거래량 +20%, 거래대금 1% 판정)
+│   ├── block.py                  (사용자 10분 차단)
+│   ├── db.py                     (RDS 연결, 접속 정보는 환경변수로)
+│   ├── requirements.txt
+│   └── Dockerfile
+│
+├── dashboard/                    ← ③ 대시보드 (WEB 역할, nginx)
+│   ├── index.html
+│   ├── (js/css 등 화면 파일)
+│   ├── nginx.conf                (/api 요청은 detector로 넘김)
+│   └── Dockerfile
+│
+├── dummy/                        ← ④ 더미 데이터 생성 (부하 발생기)
+│   ├── make_users.py             (더미 사용자)
+│   ├── make_trades.py            (POST /api/trades로 전송, 알림 뜨면 속도 ↑)
+│   └── requirements.txt
+│
+├── db/                           ← ⑤ DB 설계
+│   ├── schema.sql                (markets, prices, trades, alerts, blocks …)
+│   └── seed.sql                  (markets에 BTC·ETH·DOGE)
+│
+├── terraform/                    ← ⑥ AWS 인프라 (시드니 ap-southeast-2)
+│   ├── 01_versions.tf            (terraform·provider 버전 고정)
+│   ├── 02_variables.tf           (이름 규칙 등 변수)
+│   ├── 03_locals.tf              (공통 이름·태그)
+│   ├── 04_providers.tf           (AWS 리전)
+│   ├── 05_vpc.tf                 (VPC, public/app/db 서브넷, NAT)
+│   ├── 06_iam.tf                 (EKS 클러스터·Auto Mode 역할)
+│   ├── 07_logging.tf             (CloudWatch 로그)
+│   ├── 08_eks.tf                 (EKS Auto Mode + metrics-server → HPA에 필요)
+│   ├── 09_security.tf            (RDS 보안그룹)
+│   ├── 10_ecr.tf                 (collector / detector / dashboard 저장소 3개)
+│   ├── 11_rds.tf                 (MySQL)
+│   ├── 12_github_oidc.tf         (GitHub Actions가 키 없이 ECR에 push할 권한)
+│   ├── 13_outputs.tf             (클러스터 이름, ECR 주소, RDS 주소 출력)
+│   └── terraform.tfvars  (진짜 tfvars는 commit 금지, 예시만)
+│
+├── k8s/                          ← ⑦ 쿠버네티스 매니페스트 (ArgoCD가 읽는 곳)
+│   ├── base/
+│   │   ├── kustomization.yaml
+│   │   ├── namespace.yaml
+│   │   ├── ingress-class.yaml
+│   │   ├── ingress-class-params.yaml
+│   │   ├── ingress.yaml          (ALB: / → dashboard, /api → detector)
+│   │   ├── detector-deployment.yaml
+│   │   ├── detector-service.yaml
+│   │   ├── detector-hpa.yaml     (1~3개, CPU 60% → 시연 핵심)
+│   │   ├── detector-pdb.yaml
+│   │   ├── dashboard-deployment.yaml
+│   │   ├── dashboard-service.yaml
+│   │   ├── dashboard-hpa.yaml
+│   │   ├── collector-ticker-cronjob.yaml   (*/1 * * * *)
+│   │   └── collector-daily-cronjob.yaml    (하루 1번, KST 0시 이후)
+│   └── overlays/
+│       └── dev/
+│           └── kustomization.yaml   ← CI가 이미지 태그를 자동으로 고치는 파일
+│
+├── argocd/                       ← ⑧ ArgoCD 설정
+│   ├── project.yaml
+│   └── application.yaml          (repoURL: 이 레포, path: k8s/overlays/dev)
+│
+├── scripts/                      ← ⑨ 실행 스크립트 (레퍼런스에서 필요한 것만)
+│   ├── infra-apply.sh / .bat     (terraform apply)
+│   ├── create-rds-secret.sh / .bat  (RDS 접속 정보 → k8s Secret)
+│   ├── install-argocd.sh / .bat
+│   ├── watch-autoscaling.sh / .ps1  (kubectl get hpa -w, 시연용)
+│   └── destroy.sh / .bat         (⚠ 12/16 24시 전 반드시 실행)
+│
+└── .github/
+    ├── dependabot.yml
+    └── workflows/
+        ├── ci.yml                ← 빌드 → ECR push → overlays/dev 태그 commit
+        └── validate.yml          ← PR 때 terraform validate, kustomize build 검사
+```
