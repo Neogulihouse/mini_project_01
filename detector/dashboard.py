@@ -9,9 +9,12 @@ mock.js, mock-extra.js가 기대하는 모양 그대로 맞춘다.
   - 시각: "2026-12-05T21:07:00+09:00" (KST, 시간대 표시 포함)
   - 알림 번호: "ALT-0042", 사건 번호: "CASE-012"
 """
+import json
 import os
 import socket
+import threading
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -29,6 +32,11 @@ SLA_MINUTES = int(os.environ.get("SLA_MINUTES", "30"))  # 알림 처리 기한 (
 DEFAULT_ASSIGNEE = os.environ.get("DEFAULT_ASSIGNEE", "진성현")
 POD_NAME = os.environ.get("HOSTNAME") or socket.gethostname()
 STARTED_AT = time.time()
+# 1이면 /api/markets의 현재가를 빗썸에서 바로 가져온다 (몇 초 캐시). 0이면 DB의 마지막 1분 시세.
+# run_backend.py가 실시간 수집(loop)일 때 1, 재생(demo)·서버만(none)일 때 0으로 켠다.
+LIVE_PRICES = os.environ.get("LIVE_PRICES", "0") == "1"
+LIVE_CACHE_SEC = float(os.environ.get("LIVE_CACHE_SEC", "2"))
+PRICE_LEVELS = [(0.20, "danger"), (0.15, "warning"), (0.08, "caution")]  # collector/rules.py와 같은 기준
 
 STATUS_OUT = {"OPEN": "open", "CHECKING": "checking", "RESOLVED": "done", "FALSE_POSITIVE": "false_positive"}
 STATUS_IN = {v: k for k, v in STATUS_OUT.items()}
@@ -603,14 +611,47 @@ def release_block(user: str, body: ReleaseIn, conn=Depends(get_db)):
 # ─────────────────────────────
 # 종목 시세
 # ─────────────────────────────
+_live = {"at": 0.0, "data": None}
+_live_lock = threading.Lock()
+
+
+def price_stage(rate):
+    r = abs(float(rate))
+    for th, stage in PRICE_LEVELS:
+        if r >= th:
+            return stage
+    return "normal"
+
+
+def live_tickers():
+    """빗썸 현재가를 바로 가져온다. LIVE_CACHE_SEC 동안은 캐시 (화면이 여러 개여도 빗썸 호출은 몇 초에 1번)."""
+    with _live_lock:
+        if _live["data"] is not None and time.time() - _live["at"] < LIVE_CACHE_SEC:
+            return _live["data"]
+        url = "https://api.bithumb.com/v1/ticker?markets=" + ",".join(MARKETS)
+        req = urllib.request.Request(url, headers={"accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = {t["market"]: t for t in json.loads(r.read().decode("utf-8"))}
+        _live.update(at=time.time(), data=data)
+        return data
+
+
 @router.get("/markets")
 def list_markets(conn=Depends(get_db)):
     """종목별 최신 1분 시세 [{market, name, trade_price, prev_closing_price, signed_change_rate, stage}].
 
+    LIVE_PRICES=1이면 현재가·전일 종가·변화율·단계를 빗썸에서 바로 가져온다 (source "LIVE").
+    빗썸 호출이 실패하거나 LIVE_PRICES=0이면 DB의 마지막 1분 시세.
     시세가 아직 없으면 trade_price 0(화면에서 '가격 미수집'), stage normal.
     7일 평균 일 거래대금·차단 기준 금액도 같이 준다 (차단 관리·더미 거래 생성기용).
     """
     now = now_kst()
+    live = {}
+    if LIVE_PRICES:
+        try:
+            live = live_tickers()
+        except Exception:  # 네트워크 오류 등 → DB 값으로
+            live = {}
     with conn.cursor() as cur:
         cur.execute(
             """SELECT m.market, m.korean_name, m.symbol,
@@ -626,6 +667,11 @@ def list_markets(conn=Depends(get_db)):
             if not r:
                 continue
             avg_price, days = blocking.avg_daily_trade_price(cur, market, now)
+            lt = live.get(market)
+            if lt:
+                r = dict(r, trade_price=lt["trade_price"], prev_closing_price=lt["prev_closing_price"],
+                         signed_change_rate=lt["signed_change_rate"],
+                         level=price_stage(lt["signed_change_rate"]).upper(), collected_at=now, source="LIVE")
             out.append({
                 "market": market,
                 "name": r["korean_name"],
