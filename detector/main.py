@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-import blocking
+import detector.blocking as blocking
 from db import get_db
 
 KST = timezone(timedelta(hours=9))

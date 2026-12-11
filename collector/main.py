@@ -17,9 +17,9 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 
-import bithumb
+import collector.bithumb as bithumb
 import db
-import rules
+import collector.rules as rules
 
 KST = timezone(timedelta(hours=9))
 MARKETS = os.environ.get("MARKETS", "KRW-BTC,KRW-ETH,KRW-DOGE").split(",")
