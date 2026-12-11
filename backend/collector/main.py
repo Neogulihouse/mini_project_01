@@ -1,7 +1,8 @@
 """collector: 빗썸 시세를 수집하고 급등락·거래량 급증 알림을 만든다.
 
 실행 방법
-  python main.py tick     현재가 1회 수집 + 급등락 판정 (쿠버네티스 CronJob: 1분마다)
+  python main.py fetch    DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
+  python main.py tick    현재가 1회 수집 + 급등락 판정 (쿠버네티스 CronJob: 1분마다)
   python main.py daily    일 캔들 저장 + 전날 거래량 급증 판정 (CronJob: 매일 00:05 KST)
   python main.py loop     로컬 테스트용. tick을 1분마다, daily를 하루 1번 계속 실행
   python main.py replay --csv <분별 CSV> --market KRW-DOGE --date 2026-12-05 [--time end-now|live --speed 1]
@@ -90,9 +91,31 @@ def process_tick(cur, market, trade_price, prev_closing_price, rate, at, source)
         )
 
 
+def print_tickers(tickers):
+    print(f"{'종목':<10}{'현재가':>16}{'전일 종가':>16}{'변화율':>10}  단계")
+    for t in tickers:
+        rate = float(t["signed_change_rate"])
+        print(f"{t['market']:<10}{float(t['trade_price']):>16,.2f}"
+              f"{float(t['prev_closing_price']):>16,.2f}{rate * 100:>+9.2f}%  {rules.price_level(rate)}")
+
+
+def run_fetch():
+    """DB 없이 빗썸을 호출해서 받은 데이터와 판정 결과만 출력한다 (연결 확인용)."""
+    print(f"[현재가] {datetime.now(KST):%Y-%m-%d %H:%M:%S} KST  GET /v1/ticker")
+    print_tickers(bithumb.get_tickers(MARKETS))
+    print("\n[일 캔들] GET /v1/candles/days?count=9  → 전날 거래량 vs 2~8일 전 7일 평균")
+    for market in MARKETS:
+        candles = bithumb.get_day_candles(market, count=9)
+        surged, prev_day, avg7, change_rate = rules.volume_surge(candles)
+        print(f"{market:<10} 전날({candles[1]['candle_date_time_kst'][:10]}) {prev_day:,.2f}"
+              f" / 7일 평균 {avg7:,.2f} ({change_rate * 100:+.2f}%)"
+              f"{'  → 거래량 급증' if surged else ''}")
+
+
 def run_tick():
     at = now_kst_minute()
     tickers = bithumb.get_tickers(MARKETS)
+    print_tickers(tickers)
     conn = db.get_connection()
     try:
         with conn.cursor() as cur:
@@ -238,6 +261,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description="빗썸 시세 수집기")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("fetch")
     sub.add_parser("tick")
     sub.add_parser("daily")
     sub.add_parser("loop")
@@ -254,7 +278,9 @@ def main():
     load.add_argument("--market", required=True)
     args = parser.parse_args()
 
-    if args.command == "tick":
+    if args.command == "fetch":
+        run_fetch()
+    elif args.command == "tick":
         run_tick()
     elif args.command == "daily":
         run_daily()

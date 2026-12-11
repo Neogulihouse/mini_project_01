@@ -65,7 +65,8 @@ set DB_HOST=localhost& set DB_USER=root& set DB_PASSWORD=...& set DB_NAME=coin_a
 
 cd backend\collector
 pip install -r requirements.txt
-python main.py tick                 & rem 실제 빗썸 1회 수집
+python main.py fetch                & rem DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
+python main.py tick                 & rem 실제 빗썸 1회 수집 + DB 저장
 python main.py daily                & rem 일 캔들 + 거래량 판정
 python main.py loop                 & rem 로컬에서 계속 실행
 python main.py load-daily-csv --csv "..\..\API\KRW-BTC전일종가,누적 거래대금,누적 거래량.csv" --market KRW-BTC
