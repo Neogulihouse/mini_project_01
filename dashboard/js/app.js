@@ -1,5 +1,6 @@
 import { startRouter, go } from "./router.js";
 import { confirmModal, toast } from "./ui.js";
+import { startNotify } from "./notify.js";
 
 document.getElementById("search-form").addEventListener("submit", e => {
   e.preventDefault();
@@ -13,3 +14,4 @@ document.getElementById("logout").addEventListener("click", async e => {
   if (ok) toast("로그아웃했어요 (예시)");
 });
 startRouter();
+startNotify();

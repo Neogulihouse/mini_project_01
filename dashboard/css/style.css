@@ -211,6 +211,20 @@ textarea.input { height: auto; padding: 10px 12px; width: 100%; resize: vertical
 .toast { background: #1E2235; color: #fff; padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px rgba(30,34,53,.25); transition: opacity .25s; }
 .toast.ok { border-left: 4px solid #4ADE80; } .toast.warn { border-left: 4px solid #FBBF24; }
 .toast.out { opacity: 0; }
+
+.nav-badge[hidden], .dot[hidden] { display: none; }
+.bell-wrap { position: relative; flex: none; }
+.bell-panel { position: absolute; top: calc(100% + 8px); right: 0; width: 300px; max-width: calc(100vw - 28px); background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(30,34,53,.18); z-index: 50; overflow: hidden; }
+.bell-panel[hidden] { display: none; }
+.bell-list { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
+.bell-item { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.bell-item.unread { background: var(--red-soft); }
+.bell-msg { font-size: 13px; font-weight: 600; }
+.bell-meta { font-size: 12px; color: var(--muted); }
+.bell-empty { margin: 0; padding: 22px 14px; text-align: center; color: var(--muted); font-size: 13px; }
+.bell-foot { display: block; padding: 10px 14px; text-align: center; font-size: 13px; font-weight: 600; color: var(--text); background: #FAFAFC; }
+.bell-foot:hover { background: var(--bg); }
+@media (max-width: 639px) { .bell-panel { position: fixed; top: auto; right: 14px; left: 14px; width: auto; max-width: none; margin-top: 8px; } }
 .modal-back { position: fixed; inset: 0; background: rgba(20,22,40,.5); display: grid; place-items: center; z-index: 70; padding: 16px; }
 .modal { background: #fff; border-radius: 16px; padding: 24px; width: 420px; max-width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,.3); }
 .modal-title { margin: 0 0 8px; font-size: 18px; }

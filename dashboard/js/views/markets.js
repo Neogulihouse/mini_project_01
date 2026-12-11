@@ -1,11 +1,10 @@
 import { getJSON } from "../api.js";
 import { buildHistory } from "../mock-extra.js";
 import { priceChart, volumeChart } from "../charts2.js";
-import { el, clear, append, chip, fmtDate, won, pct, compact, STAGE, MARKET_NAME, MARKETS, card, table, td, tdNode, loading, getSettings, kpiCard } from "../ui.js";
+import { el, clear, append, chip, fmtDate, won, pct, compact, STAGE, MARKET_NAME, MARKETS, card, table, td, tdNode, loading, kpiCard } from "../ui.js";
 
 export async function mount(root, ctx) {
-  const st = getSettings();
-  let sel = MARKETS.includes(st.defaultMarket) ? st.defaultMarket : MARKETS[0];
+  let sel = MARKETS[0];
   let markets = [], alive = true, token = 0, mockM = false, mockH = false;
 
   const tabs = el("section", "market-row tabs", null, { "aria-label": "종목 선택" });

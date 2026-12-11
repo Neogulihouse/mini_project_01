@@ -130,5 +130,5 @@ export async function mount(root, ctx) {
     if (!cases.length) { clear(detail); detail.appendChild(el("p", "empty", "등록된 사건이 없어요.")); }
   }
   await load();
-  return { refresh: async () => { if (document.activeElement && document.activeElement.tagName === "TEXTAREA") return; await load(); }, destroy() { alive = false; } };
+  return { refresh: async () => { if (document.activeElement && document.activeElement.tagName === "TEXTAREA") return; if (document.querySelector(".modal-back")) return; await load(); }, destroy() { alive = false; } };
 }

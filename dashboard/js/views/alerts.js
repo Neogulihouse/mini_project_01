@@ -101,7 +101,14 @@ export async function mount(root, ctx) {
   // ---- 상세 드로어 ----
   let lastFocus = null;
   function closeDrawer() { ctx.go("#/alerts"); }
+  let polling = false;
   function drawDrawer() {
+    // 주기 새로고침 중이고 메모에 저장 안 한 글이 있으면 드로어를 다시 그리지 않는다
+    if (polling && state.openId) {
+      const old = drawerHost.querySelector("textarea.memo");
+      const cur = state.all.find(x => x.alert_id === state.openId);
+      if (old && cur && old.dataset.alertId === cur.alert_id && old.value.trim() !== (cur.memo || "").trim()) return;
+    }
     const a = state.all.find(x => x.alert_id === state.openId);
     const had = drawerHost.firstChild;
     const keepScroll = had && had.querySelector(".drawer") ? had.querySelector(".drawer").scrollTop : 0;
@@ -164,6 +171,7 @@ export async function mount(root, ctx) {
     body.appendChild(section("상태 변경", row));
     const ta = el("textarea", "input memo", null, { rows: "3", placeholder: "처리 내용을 메모로 남겨 주세요", "aria-label": "메모" });
     ta.value = a.memo || "";
+    ta.dataset.alertId = a.alert_id;
     const save = btn("메모 저장", "primary", async () => {
       const text = ta.value.trim();
       await persist(a, { memo: text }, text ? "메모 추가" : null);
@@ -198,7 +206,7 @@ export async function mount(root, ctx) {
   }
   await load();
   return {
-    refresh: load,
+    refresh: async () => { polling = true; try { await load(); } finally { polling = false; } },
     onParams(p) {
       const id = p.get("id");
       if (p.has("q") && p.get("q") !== state.q) { state.q = p.get("q"); search.value = state.q; state.page = 1; }

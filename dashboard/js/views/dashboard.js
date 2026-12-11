@@ -1,4 +1,4 @@
-import { loadAll, getJSON } from "../api.js";
+import { loadAll } from "../api.js";
 import { renderDonut, renderLine } from "../charts.js";
 import { el, clear, append, icon, chip, fmtTime, won, pct, STAGE, STATUS, TYPE, STAGE_RANGE, kpiCard, deltaNode, table, emptyRow, td, tdNode, card } from "../ui.js";
 
@@ -106,13 +106,5 @@ export function mount(root, ctx) {
   }
   refresh();
 
-  // 시세 카드만 1초마다 따로 갱신 (백엔드 prices/latest.json 값. 수집기가 꺼져 있으면 DB 최신 1분 시세)
-  const PRICE_MS = 1000;
-  const priceTimer = setInterval(async () => {
-    if (!alive || busy || document.hidden) return;
-    const r = await getJSON("/api/markets", "markets");
-    if (alive && r.source === "api") renderMarkets(markets, r.data);
-  }, PRICE_MS);
-
-  return { refresh, destroy() { alive = false; clearInterval(priceTimer); } };
+  return { refresh, destroy() { alive = false; } };
 }

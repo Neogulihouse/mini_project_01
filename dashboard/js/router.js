@@ -1,5 +1,5 @@
 // 해시 라우터: #/name?key=value
-import { getSettings, fmtHMS } from "./ui.js";
+import { fmtHMS } from "./ui.js";
 
 export const ROUTES = {
   dashboard: { title: "대시보드", load: () => import("./views/dashboard.js") },
@@ -30,12 +30,23 @@ function setStatus(isMock) {
   lu.textContent = isMock ? "" : "마지막 갱신 " + fmtHMS(new Date().toISOString());
 }
 
-function restartPolling() {
+const REFRESH_MS = 1000;
+let refreshBusy = false;
+
+// 입력 중이거나 모달이 열려 있으면 주기 새로고침을 건너뛴다
+function userIsEditing() {
+  if (document.querySelector(".modal-back")) return true;
+  const a = document.activeElement, view = document.getElementById("view");
+  return !!(a && view && view.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+}
+
+function startPolling() {
   if (timer) clearInterval(timer);
-  timer = null;
-  const sec = getSettings().refresh;
-  if (!sec) return;
-  timer = setInterval(() => { if (!document.hidden && current && current.inst && current.inst.refresh) current.inst.refresh(); }, sec * 1000);
+  timer = setInterval(async () => {
+    if (document.hidden || refreshBusy || userIsEditing() || !current || !current.inst || !current.inst.refresh) return;
+    refreshBusy = true;
+    try { await current.inst.refresh(); } catch (e) { console.error(e); } finally { refreshBusy = false; }
+  }, REFRESH_MS);
 }
 
 async function render() {
@@ -71,7 +82,6 @@ async function render() {
 
 export function startRouter() {
   window.addEventListener("hashchange", () => { render().then(() => { window.scrollTo(0, 0); }); });
-  window.addEventListener("settingschange", restartPolling);
-  restartPolling();
+  startPolling();
   return render();
 }

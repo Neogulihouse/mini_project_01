@@ -92,7 +92,7 @@ export function nowMs(isMock) { return isMock ? MOCK_NOW + (Date.now() - loadedA
 
 // ---- 설정 (localStorage, 실패해도 동작) ----
 const KEY = "wsh.settings.v1";
-const DEFAULTS = { refresh: 30, sound: false, notify: false, defaultMarket: "KRW-BTC" };
+const DEFAULTS = { sound: false, notify: false };
 let mem = null;
 export function getSettings() {
   if (mem) return Object.assign({}, mem);

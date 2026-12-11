@@ -1,12 +1,10 @@
-import { el, append, card, select, field, btn, toast, getSettings, saveSettings, MARKETS, MARKET_NAME } from "../ui.js";
+import { el, append, card, btn, toast, getSettings, saveSettings } from "../ui.js";
 
 export function mount(root) {
   const s = getSettings();
   const c1 = card("표시");
   const form = el("form", "form");
   form.addEventListener("submit", e => e.preventDefault());
-  const refresh = select([{ value: "15", label: "15초" }, { value: "30", label: "30초" }, { value: "60", label: "60초" }, { value: "0", label: "끔" }], String(s.refresh), () => {}, "자동 새로고침 주기");
-  const defM = select(MARKETS.map(m => ({ value: m, label: (MARKET_NAME[m] || "") + " (" + m + ")" })), s.defaultMarket, () => {}, "기본 종목");
   function toggle(label, desc, on) {
     const row = el("div", "toggle-row");
     const t = el("div"); t.appendChild(el("div", "t-label", label)); t.appendChild(el("div", "muted", desc));
@@ -18,11 +16,12 @@ export function mount(root) {
   const snd = toggle("알림 소리", "새 위험 알림이 오면 소리로 알려요 (화면 설정만 저장돼요)", s.sound);
   const ntf = toggle("브라우저 알림", "탭이 숨겨져 있어도 알려요 (화면 설정만 저장돼요)", s.notify);
   const save = btn("저장", "primary", () => {
-    const ok = saveSettings({ refresh: Number(refresh.value), defaultMarket: defM.value, sound: snd.get(), notify: ntf.get() });
+    const ok = saveSettings({ sound: snd.get(), notify: ntf.get() });
     toast(ok ? "설정을 저장했어요" : "저장소를 쓸 수 없어 이번 접속에서만 적용돼요", ok ? "ok" : "warn");
   });
-  append(form, field("자동 새로고침 주기", refresh), field("기본 종목 (종목 시세 화면)", defM), snd.row, ntf.row, append(el("div", "btn-row"), save));
+  append(form, snd.row, ntf.row, append(el("div", "btn-row"), save));
   c1.appendChild(form);
+  c1.appendChild(el("p", "muted note", "화면은 1초마다 자동으로 새로고침돼요."));
 
   const c2 = card("판정 기준 값", "읽기 전용");
   const g = el("div", "kv-grid");
