@@ -106,8 +106,8 @@ export function mount(root, ctx) {
   }
   refresh();
 
-  // 시세 카드만 5초마다 따로 갱신 (백엔드가 실시간 모드면 빗썸 현재가, 아니면 DB 최신 1분 시세)
-  const PRICE_MS = 5000;
+  // 시세 카드만 1초마다 따로 갱신 (백엔드 prices/latest.json 값. 수집기가 꺼져 있으면 DB 최신 1분 시세)
+  const PRICE_MS = 1000;
   const priceTimer = setInterval(async () => {
     if (!alive || busy || document.hidden) return;
     const r = await getJSON("/api/markets", "markets");

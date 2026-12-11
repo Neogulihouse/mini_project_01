@@ -1,8 +1,8 @@
 """백엔드 한 번에 실행: detector 서버 + collector 수집기를 같이 띄운다 (로컬 실행용).
 
 레포 폴더에서:
-  python run_backend.py                  서버 + 실시간 수집(1분마다 빗썸 시세, 하루 1번 일 캔들)
-                                         대시보드 시세 카드는 빗썸 현재가를 몇 초 간격으로 바로 보여 준다
+  python run_backend.py                  서버 + 실시간 수집 (1초마다 빗썸 현재가 → prices/latest.json → 대시보드,
+                                         1분마다 DB 저장·급등락 판정, 하루 1번 일 캔들)
   python run_backend.py --collector demo 서버 + 12/5 폭락 재생(1분치를 1초씩, 지금 시각으로) → 시연용
   python run_backend.py --collector none 서버만 (docs/backend-test.md 순서대로 확인할 때)
 
@@ -148,8 +148,6 @@ def main():
     env["DB_PASSWORD"] = ask_password()
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    # 실시간 수집일 때는 대시보드 현재가도 빗썸에서 바로 (몇 초 간격). 재생·서버만일 때는 DB 값.
-    env.setdefault("LIVE_PRICES", "1" if args.collector == "loop" else "0")
     prepare_db(env)
 
     procs = [("detector", start("detector", ["-m", "uvicorn", "main:app", "--host", "127.0.0.1",

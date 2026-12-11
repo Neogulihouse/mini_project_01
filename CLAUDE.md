@@ -43,6 +43,7 @@
 - `collector/`: 시세 수집 + 급등락·거래량 알림. 쿠버네티스 CronJob으로 돌린다 (`tick` 1분마다, `daily` 매일 00:05).
 - `detector/`: FastAPI. 거래 접수(차단 판정) + 대시보드 조회 API. Deployment + HPA 대상.
 - `run_backend.py`: 로컬에서 detector + collector를 한 번에 실행
+- `prices/`: 가격 저장소 (`latest.json` = 대시보드가 보여 주는 현재가, git 제외)
 - `dummy/`: 더미 사용자(seed_users.py), 더미 거래 생성기(generate_trades.py, API만 사용), Locust 부하 테스트(locustfile.py)
 - `db/`: 스키마 (팀원 담당)
 - `API/`: 팀이 받아 둔 실제 과거 데이터 CSV. **수정 금지**
@@ -61,7 +62,7 @@
 ## 실행 (Windows cmd 기준)
 **한 번에 실행 (로컬)**: 레포 폴더에서 `python run_backend.py` → detector 서버 + collector가 같이 뜬다.
 - `--collector loop`(기본, 1분마다 실시간 수집 + 하루 1번 일 캔들) / `demo`(12/5 폭락 3종목을 지금 시각으로 1분치당 1초 재생) / `none`(서버만)
-- loop일 때는 `LIVE_PRICES=1`: `/api/markets` 현재가를 빗썸에서 바로 가져오고(2초 캐시), 대시보드 시세 카드가 5초마다 갱신된다. 알림·차단 판정은 여전히 DB의 1분 시세 기준.
+- **가격 저장소 `prices/latest.json`**: loop가 1초마다 빗썸 현재가를 쓰고, `/api/markets`가 그 값을 그대로 보여 준다 (대시보드 시세 카드 1초 갱신). 파일이 10초 넘게 오래되면 DB의 마지막 1분 시세. 알림·차단 판정은 1분마다 DB에 저장한 값 기준.
 - DB_PASSWORD가 없거나 한글이면 비밀번호를 물어본다. DB·테이블이 없으면 schema.sql·seed.sql을 자동 적용한다.
 - 화면 http://localhost:8000/ , 종료 Ctrl+C (둘 다 꺼짐)
 - 쿠버네티스에서는 쓰지 않는다 (detector = Deployment, collector = CronJob. Pod가 늘 때 수집기가 같이 늘면 중복 수집).
@@ -75,7 +76,7 @@ pip install -r requirements.txt
 python main.py fetch                & rem DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
 python main.py tick                 & rem 실제 빗썸 1회 수집 + DB 저장
 python main.py daily                & rem 일 캔들 + 거래량 판정
-python main.py loop                 & rem 로컬에서 계속 실행
+python main.py loop                 & rem 1초마다 현재가 → prices/latest.json, 1분마다 DB 저장·판정
 python main.py load-daily-csv --csv "..\API\KRW-BTC전일종가,누적 거래대금,누적 거래량.csv" --market KRW-BTC
 python main.py replay --csv "..\API\KRW-DOGE_분별데이터.csv" --market KRW-DOGE --date 2026-12-05 --time yesterday
 python main.py replay --csv "..\API\KRW-DOGE_분별데이터.csv" --market KRW-DOGE --date 2026-12-05 --time live --speed 1

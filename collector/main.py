@@ -2,9 +2,10 @@
 
 실행 방법
   python main.py fetch    DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
-  python main.py tick    현재가 1회 수집 + 급등락 판정 (쿠버네티스 CronJob: 1분마다)
+  python main.py tick    현재가 1회 수집 → prices/latest.json + DB 저장 + 급등락 판정 (쿠버네티스 CronJob: 1분마다)
   python main.py daily    일 캔들 저장 + 전날 거래량 급증 판정 (CronJob: 매일 00:05 KST)
-  python main.py loop     로컬 테스트용. tick을 1분마다, daily를 하루 1번 계속 실행
+  python main.py loop     로컬 실행용. 1초마다 현재가 → prices/latest.json (대시보드가 이 값을 보여 줌),
+                          1분마다 그 값을 DB에 저장하고 급등락 판정, daily는 하루 1번
   python main.py replay --csv <분별 CSV> --market KRW-DOGE --date 2026-12-05 [--time yesterday|end-now|live --speed 1]
                           실제 과거 1분 데이터(레포 API/ 폴더 CSV)를 재생해 알림을 만든다 (시연용)
   python main.py load-daily-csv --csv <하루 단위 CSV> --market KRW-BTC
@@ -19,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 import bithumb
 import db
+import prices
 import rules
 
 KST = timezone(timedelta(hours=9))
@@ -114,10 +116,8 @@ def run_fetch():
               f"{'  → 거래량 급증' if surged else ''}")
 
 
-def run_tick():
-    at = now_kst_minute()
-    tickers = bithumb.get_tickers(MARKETS)
-    print_tickers(tickers)
+def save_ticks(tickers, at):
+    """현재가 목록을 1분 시세로 DB에 저장하고 급등락을 판정한다."""
     conn = db.get_connection()
     try:
         with conn.cursor() as cur:
@@ -127,9 +127,17 @@ def run_tick():
                     t["signed_change_rate"], at, "API",
                 )
         conn.commit()
-        log.info("tick 완료: %s (%d종목)", at, len(tickers))
     finally:
         conn.close()
+
+
+def run_tick():
+    at = now_kst_minute()
+    tickers = bithumb.get_tickers(MARKETS)
+    print_tickers(tickers)
+    prices.write_latest(tickers, "bithumb")
+    save_ticks(tickers, at)
+    log.info("tick 완료: %s (%d종목)", at, len(tickers))
 
 
 # ─────────────────────────────
@@ -195,22 +203,54 @@ def run_daily():
 # ─────────────────────────────
 # 로컬 테스트용 반복 실행
 # ─────────────────────────────
+PRICE_INTERVAL = float(os.environ.get("PRICE_INTERVAL_SEC", "1"))  # 현재가를 받아 파일에 쓰는 간격
+
+
+def loop_step(state):
+    """loop의 1회분 (1초마다 호출). state: last_daily, last_minute, fail_streak."""
+    now = datetime.now(KST)
+    today = now.date()
+    if state["last_daily"] != today and now.hour * 60 + now.minute >= 5:
+        try:
+            run_daily()
+            state["last_daily"] = today
+        except Exception:
+            log.exception("daily 실패")
+            state["last_daily"] = today  # 실패해도 그날은 1초마다 다시 시도하지 않음 (재시작하면 다시 함)
+
+    # 1) 현재가 → prices/latest.json (대시보드가 1초마다 읽음)
+    try:
+        tickers = bithumb.get_tickers(MARKETS)
+    except Exception as e:
+        state["fail_streak"] += 1
+        if state["fail_streak"] in (1, 10) or state["fail_streak"] % 60 == 0:  # 로그 도배 방지
+            log.warning("현재가 조회 실패 (%d회 연속): %s", state["fail_streak"], e)
+        return
+    if state["fail_streak"]:
+        log.info("현재가 조회 복구 (%d회 실패 후)", state["fail_streak"])
+        state["fail_streak"] = 0
+    if not prices.write_latest(tickers, "bithumb"):
+        log.warning("prices/latest.json 쓰기 실패 (다른 프로그램이 파일을 잡고 있음). 다음에 다시 씀")
+
+    # 2) 분이 바뀌면 그 값을 1분 시세로 DB 저장 + 급등락 판정
+    minute = now_kst_minute()
+    if state["last_minute"] != minute:
+        try:
+            save_ticks(tickers, minute)
+            state["last_minute"] = minute
+            print_tickers(tickers)
+            log.info("tick 완료: %s (%d종목)", minute, len(tickers))
+        except Exception:
+            log.exception("tick 저장 실패")
+
+
 def run_loop():
-    last_daily = None
+    state = {"last_daily": None, "last_minute": None, "fail_streak": 0}
+    log.info("loop 시작: %.0f초마다 현재가 → %s, 1분마다 DB 저장", PRICE_INTERVAL, prices.PRICES_FILE)
     while True:
         started = time.time()
-        today = datetime.now(KST).date()
-        if last_daily != today and datetime.now(KST).hour * 60 + datetime.now(KST).minute >= 5:
-            try:
-                run_daily()
-                last_daily = today
-            except Exception:
-                log.exception("daily 실패")
-        try:
-            run_tick()
-        except Exception:
-            log.exception("tick 실패")
-        time.sleep(max(0, 60 - (time.time() - started)))
+        loop_step(state)
+        time.sleep(max(0, PRICE_INTERVAL - (time.time() - started)))
 
 
 # ─────────────────────────────

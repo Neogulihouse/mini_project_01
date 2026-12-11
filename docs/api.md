@@ -77,9 +77,9 @@
 
 ## GET /api/markets
 종목 3개(BTC, ETH, DOGE 순). 시세가 아직 없으면 `trade_price` 0(화면: 가격 미수집), `stage` `normal`.
-- **실시간 모드**(`LIVE_PRICES=1`, `run_backend.py` 기본): 현재가·전일 종가·변화율·단계를 빗썸에서 바로 가져온다 (2초 캐시, `source` `"LIVE"`). 빗썸 호출이 실패하면 DB 값.
-- 그 외(`LIVE_PRICES=0`, 재생·서버만): DB의 마지막 1분 시세 (`source` `"API"` 또는 `"CSV"`).
-- 대시보드 첫 화면은 시세 카드만 **5초마다** 이 API를 다시 부른다.
+- **현재가 = `prices/latest.json`에 적힌 값** (`source` `"FILE"`). collector `loop`가 1초마다 빗썸 현재가로 덮어쓴다. 단계는 그 변화율로 계산.
+- 파일이 없거나 10초보다 오래됐으면(수집기 꺼짐, 재생·서버만 실행) DB의 마지막 1분 시세 (`source` `"API"` 또는 `"CSV"`).
+- 대시보드 첫 화면은 시세 카드만 **1초마다** 이 API를 다시 부른다. 종목 이름·7일 평균은 1분 동안 재사용해서 가볍다.
 ```json
 [{"market": "KRW-BTC", "name": "비트코인", "symbol": "B",
   "trade_price": 59229000.0, "prev_closing_price": 70126000.0, "signed_change_rate": -0.155392, "stage": "warning",

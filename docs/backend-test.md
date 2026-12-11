@@ -265,6 +265,7 @@ python main.py tick
 - `daily`: 종목별 거래량 로그 3줄. +20% 이상인 종목만 `알림 생성: ... VOLUME INFO`
 - `tick`: 현재가 3종목 표 + `tick 완료`
 - 브라우저 http://localhost:8000/api/markets 의 시세가 지금 시각 실제 값(`source: API`)으로 바뀜
+- `python run_backend.py`(실시간 수집)로 켜면 `prices/latest.json`이 1초마다 바뀌고, 대시보드 시세 카드도 1초마다 움직인다 (`source: FILE`)
 
 ## 끝
 - 서버 종료: 창 B에서 Ctrl+C

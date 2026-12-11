@@ -3,3 +3,7 @@ __pycache__/
 .venv/
 venv/
 .env
+
+# 가격 저장소: collector가 1초마다 덮어쓰는 파일
+prices/latest.json
+prices/*.tmp

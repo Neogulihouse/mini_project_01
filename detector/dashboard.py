@@ -14,8 +14,8 @@ import os
 import socket
 import threading
 import time
-import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -32,10 +32,11 @@ SLA_MINUTES = int(os.environ.get("SLA_MINUTES", "30"))  # 알림 처리 기한 (
 DEFAULT_ASSIGNEE = os.environ.get("DEFAULT_ASSIGNEE", "진성현")
 POD_NAME = os.environ.get("HOSTNAME") or socket.gethostname()
 STARTED_AT = time.time()
-# 1이면 /api/markets의 현재가를 빗썸에서 바로 가져온다 (몇 초 캐시). 0이면 DB의 마지막 1분 시세.
-# run_backend.py가 실시간 수집(loop)일 때 1, 재생(demo)·서버만(none)일 때 0으로 켠다.
-LIVE_PRICES = os.environ.get("LIVE_PRICES", "0") == "1"
-LIVE_CACHE_SEC = float(os.environ.get("LIVE_CACHE_SEC", "2"))
+# 가격 저장소: 대시보드 현재가는 이 파일에 적힌 값을 그대로 보여 준다 (collector가 1초마다 씀)
+PRICES_FILE = Path(os.environ.get("PRICES_FILE", Path(__file__).resolve().parent.parent / "prices" / "latest.json"))
+# 파일이 이보다 오래됐으면(수집기가 꺼짐, 재생·서버만 실행 등) DB의 마지막 1분 시세를 보여 준다
+PRICES_MAX_AGE_SEC = float(os.environ.get("PRICES_MAX_AGE_SEC", "10"))
+META_CACHE_SEC = 60  # 종목 이름·7일 평균 일 거래대금은 1분 동안 재사용 (화면이 1초마다 불러서)
 PRICE_LEVELS = [(0.20, "danger"), (0.15, "warning"), (0.08, "caution")]  # collector/rules.py와 같은 기준
 
 STATUS_OUT = {"OPEN": "open", "CHECKING": "checking", "RESOLVED": "done", "FALSE_POSITIVE": "false_positive"}
@@ -611,8 +612,9 @@ def release_block(user: str, body: ReleaseIn, conn=Depends(get_db)):
 # ─────────────────────────────
 # 종목 시세
 # ─────────────────────────────
-_live = {"at": 0.0, "data": None}
-_live_lock = threading.Lock()
+_file_cache = {"mtime": None, "data": None}
+_meta_cache = {"at": 0.0, "date": None, "data": None}
+_cache_lock = threading.Lock()
 
 
 def price_stage(rate):
@@ -623,68 +625,91 @@ def price_stage(rate):
     return "normal"
 
 
-def live_tickers():
-    """빗썸 현재가를 바로 가져온다. LIVE_CACHE_SEC 동안은 캐시 (화면이 여러 개여도 빗썸 호출은 몇 초에 1번)."""
-    with _live_lock:
-        if _live["data"] is not None and time.time() - _live["at"] < LIVE_CACHE_SEC:
-            return _live["data"]
-        url = "https://api.bithumb.com/v1/ticker?markets=" + ",".join(MARKETS)
-        req = urllib.request.Request(url, headers={"accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=3) as r:
-            data = {t["market"]: t for t in json.loads(r.read().decode("utf-8"))}
-        _live.update(at=time.time(), data=data)
-        return data
+def read_price_file():
+    """prices/latest.json → {market: {...}}. 없거나, 오래됐거나, 깨졌으면 {}.
+
+    파일이 안 바뀌었으면 다시 읽지 않는다. 깨진 경우(쓰는 도중 등)에는 마지막으로 정상이었던 값을 쓴다.
+    """
+    try:
+        st = PRICES_FILE.stat()
+    except FileNotFoundError:
+        return {}
+    if time.time() - st.st_mtime > PRICES_MAX_AGE_SEC:
+        return {}
+    with _cache_lock:
+        if _file_cache["mtime"] != st.st_mtime:
+            try:
+                data = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
+                _file_cache.update(mtime=st.st_mtime, data=data.get("markets", {}))
+            except (ValueError, OSError):
+                pass  # 이전 값 유지
+        return _file_cache["data"] or {}
+
+
+def market_meta(cur, now):
+    """종목 이름·기호·7일 평균 일 거래대금 (1분 캐시, 날짜가 바뀌면 새로)."""
+    with _cache_lock:
+        if (_meta_cache["data"] is not None and time.time() - _meta_cache["at"] < META_CACHE_SEC
+                and _meta_cache["date"] == now.date()):
+            return _meta_cache["data"]
+    cur.execute("SELECT market, korean_name, symbol FROM markets")
+    meta = {}
+    for r in cur.fetchall():
+        avg_price, days = blocking.avg_daily_trade_price(cur, r["market"], now)
+        meta[r["market"]] = dict(r, avg_price=avg_price, avg_days=days)
+    with _cache_lock:
+        _meta_cache.update(at=time.time(), date=now.date(), data=meta)
+    return meta
 
 
 @router.get("/markets")
 def list_markets(conn=Depends(get_db)):
-    """종목별 최신 1분 시세 [{market, name, trade_price, prev_closing_price, signed_change_rate, stage}].
+    """종목별 현재가 [{market, name, trade_price, prev_closing_price, signed_change_rate, stage}].
 
-    LIVE_PRICES=1이면 현재가·전일 종가·변화율·단계를 빗썸에서 바로 가져온다 (source "LIVE").
-    빗썸 호출이 실패하거나 LIVE_PRICES=0이면 DB의 마지막 1분 시세.
+    현재가 = prices/latest.json에 적힌 값 (source "FILE"). 대시보드는 이 API를 1초마다 부른다.
+    파일이 없거나 PRICES_MAX_AGE_SEC(10초)보다 오래됐으면 DB의 마지막 1분 시세 (source "API"/"CSV").
     시세가 아직 없으면 trade_price 0(화면에서 '가격 미수집'), stage normal.
     7일 평균 일 거래대금·차단 기준 금액도 같이 준다 (차단 관리·더미 거래 생성기용).
     """
     now = now_kst()
-    live = {}
-    if LIVE_PRICES:
-        try:
-            live = live_tickers()
-        except Exception:  # 네트워크 오류 등 → DB 값으로
-            live = {}
+    live = read_price_file()
     with conn.cursor() as cur:
-        cur.execute(
-            """SELECT m.market, m.korean_name, m.symbol,
-                      t.trade_price, t.prev_closing_price, t.signed_change_rate, t.level, t.collected_at, t.source
-               FROM markets m
-               LEFT JOIN tickers t ON t.id = (
-                 SELECT id FROM tickers WHERE market = m.market ORDER BY collected_at DESC LIMIT 1)"""
-        )
-        rows = {r["market"]: r for r in cur.fetchall()}
-        out = []
-        for market in MARKETS + [m for m in rows if m not in MARKETS]:
-            r = rows.get(market)
-            if not r:
-                continue
-            avg_price, days = blocking.avg_daily_trade_price(cur, market, now)
-            lt = live.get(market)
-            if lt:
-                r = dict(r, trade_price=lt["trade_price"], prev_closing_price=lt["prev_closing_price"],
-                         signed_change_rate=lt["signed_change_rate"],
-                         level=price_stage(lt["signed_change_rate"]).upper(), collected_at=now, source="LIVE")
-            out.append({
-                "market": market,
-                "name": r["korean_name"],
-                "symbol": r["symbol"],
-                "trade_price": f(r["trade_price"]) or 0,
-                "prev_closing_price": f(r["prev_closing_price"]) or 0,
-                "signed_change_rate": f(r["signed_change_rate"]) or 0,
-                "stage": (r["level"] or "NORMAL").lower(),
-                "collected_at": iso(r["collected_at"]),
-                "source": r["source"],
-                "avg_trade_price_7d": f(avg_price),
-                "block_threshold": f(avg_price * blocking.BLOCK_RATIO) if avg_price else None,
-            })
+        meta = market_meta(cur, now)
+        db_rows = {}
+        if any(m not in live for m in meta):
+            cur.execute(
+                """SELECT t.market, t.trade_price, t.prev_closing_price, t.signed_change_rate,
+                          t.level, t.collected_at, t.source
+                   FROM tickers t JOIN (SELECT market, MAX(collected_at) AS last FROM tickers GROUP BY market) x
+                     ON x.market = t.market AND x.last = t.collected_at"""
+            )
+            db_rows = {r["market"]: r for r in cur.fetchall()}
+    out = []
+    for market in MARKETS + [m for m in meta if m not in MARKETS]:
+        m = meta.get(market)
+        if not m:
+            continue
+        lt, r = live.get(market), db_rows.get(market, {})
+        if lt:
+            price, prev, rate = lt["trade_price"], lt["prev_closing_price"], lt["signed_change_rate"]
+            stage, at, source = price_stage(rate), lt.get("updated_at"), "FILE"
+        else:
+            price, prev, rate = f(r.get("trade_price")), f(r.get("prev_closing_price")), f(r.get("signed_change_rate"))
+            stage, at, source = (r.get("level") or "NORMAL").lower(), iso(r.get("collected_at")), r.get("source")
+        avg_price = m["avg_price"]
+        out.append({
+            "market": market,
+            "name": m["korean_name"],
+            "symbol": m["symbol"],
+            "trade_price": float(price or 0),
+            "prev_closing_price": float(prev or 0),
+            "signed_change_rate": float(rate or 0),
+            "stage": stage,
+            "collected_at": at,
+            "source": source,
+            "avg_trade_price_7d": f(avg_price),
+            "block_threshold": f(avg_price * blocking.BLOCK_RATIO) if avg_price else None,
+        })
     return out
 
 
