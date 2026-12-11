@@ -180,6 +180,13 @@ export function table(cols, caption) {
   const wrap = el("div", "table-wrap");
   const t = el("table", "table");
   if (caption) t.appendChild(el("caption", "sr-only", caption));
+  // 칸 너비(w)를 주면 고정 너비 표: 여러 표의 칸을 위아래로 맞출 때 쓴다
+  if (cols.some(c => c.w)) {
+    t.classList.add("fixed");
+    const cg = el("colgroup");
+    cols.forEach(c => cg.appendChild(el("col", null, null, c.w ? { style: "width:" + c.w } : null)));
+    t.appendChild(cg);
+  }
   const thead = el("thead"), tr = el("tr");
   cols.forEach(c => tr.appendChild(el("th", c.cls || null, c.label, { scope: "col" })));
   thead.appendChild(tr); t.appendChild(thead);

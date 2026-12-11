@@ -13,11 +13,13 @@ export async function mount(root, ctx) {
   const kpis = el("section", "kpi-row three", null, { "aria-label": "차단 통계" });
 
   const ac = card("진행 중 차단");
-  const at = table([{ label: "사용자" }, { label: "종목" }, { label: "거래대금 비율", cls: "num" }, { label: "시작" }, { label: "해제 예정" }, { label: "남은 시간", cls: "num" }, { label: "수동 해제" }], "진행 중인 차단 목록");
+  // 두 표의 앞 5칸 너비를 같게 해서 위아래로 맞춘다 (차단 이력의 마지막 칸 = 남은 시간 + 수동 해제 너비)
+  const W = ["14%", "12%", "13%", "14%", "14%"];
+  const at = table([{ label: "사용자", w: W[0] }, { label: "종목", w: W[1] }, { label: "거래대금 비율", cls: "num", w: W[2] }, { label: "시작", w: W[3] }, { label: "해제 예정", w: W[4] }, { label: "남은 시간", w: "15%" }, { label: "수동 해제", w: "18%" }], "진행 중인 차단 목록");
   ac.appendChild(at.wrap);
 
   const hc = card("차단 이력", "최근 20건");
-  const ht = table([{ label: "사용자" }, { label: "종목" }, { label: "거래대금 비율", cls: "num" }, { label: "시작" }, { label: "해제" }, { label: "해제 사유" }], "차단 이력");
+  const ht = table([{ label: "사용자", w: W[0] }, { label: "종목", w: W[1] }, { label: "거래대금 비율", cls: "num", w: W[2] }, { label: "시작", w: W[3] }, { label: "해제", w: W[4] }, { label: "해제 사유", w: "33%" }], "차단 이력");
   hc.appendChild(ht.wrap);
   append(root, kpis, ac, hc);
   at.tbody.appendChild(el("tr")).appendChild(loading());
@@ -49,7 +51,7 @@ export async function mount(root, ctx) {
       tr.appendChild(td(b.ratio_pct.toFixed(2) + "%", "num"));
       tr.appendChild(td(fmtTime(new Date(until - TEN_MIN).toISOString())));
       tr.appendChild(td(fmtTime(b.blocked_until)));
-      const rc = el("td", "num remain"); remainCells.push([rc, until]); tr.appendChild(rc);
+      const rc = el("td", "remain"); remainCells.push([rc, until]); tr.appendChild(rc);
       const rb = btn("수동 해제", "sm danger-o", () => release(b), { "aria-label": b.user + " " + b.market + " 차단 수동 해제" });
       tr.appendChild(tdNode(rb));
       at.tbody.appendChild(tr);

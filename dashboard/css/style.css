@@ -110,6 +110,9 @@ button { font-family: inherit; cursor: pointer; }
 .table td { padding: 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .table tr:last-child td { border-bottom: 0; }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 칸 너비를 지정한 표 (ui.js table()의 w): 여러 표의 칸이 위아래로 맞는다. 좁은 화면에서는 줄이지 않고 가로 스크롤 */
+.table.fixed { table-layout: fixed; min-width: 720px; }
+.table.fixed th, .table.fixed td { overflow: hidden; text-overflow: ellipsis; }
 .table td.id { font-weight: 600; color: var(--accent); }
 .empty { text-align: center; color: var(--muted); padding: 24px; }
 
