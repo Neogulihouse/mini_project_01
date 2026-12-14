@@ -7,3 +7,12 @@ venv/
 # 가격 저장소: collector가 1초마다 덮어쓰는 파일
 prices/latest.json
 prices/*.tmp
+
+# Terraform (state·실제 값은 만든 사람 PC에만)
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform/tfplan
+terraform/terraform.tfvars
+crash.log
