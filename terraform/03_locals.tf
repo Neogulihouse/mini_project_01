@@ -2,8 +2,8 @@
 locals {
   name = "${var.name_prefix}-coin-alert"
 
-  # 시드니 리전의 가용영역(AZ) 중 앞의 2개만 사용 (ap-southeast-2a, 2b)
-  azs = slice(data.aws_availability_zones.available.names, 0, 2)
+  # 가용영역(AZ) 2개를 팀 결정대로 고정: ap-southeast-2a, 2c
+  azs = ["ap-southeast-2a", "ap-southeast-2c"]
 
   # 서브넷 대역: 공개(ALB·NAT), 앱(EKS 노드·Pod), DB(RDS)를 AZ마다 하나씩 나눈다
   public_subnets = ["10.0.1.0/24", "10.0.2.0/24"]
