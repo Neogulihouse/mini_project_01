@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 import blocking
 import dashboard
+import dummy_api
 import migrate
 from db import get_connection, get_db
 
@@ -189,6 +190,7 @@ def dummy_prices(conn=Depends(get_db)):
 # 대시보드 API + 화면
 # ─────────────────────────────
 app.include_router(dashboard.router)
+app.include_router(dummy_api.router)
 
 # 반드시 맨 마지막: 위 API에 걸리지 않은 주소만 dashboard/ 파일로 응답한다
 if DASHBOARD_DIR.is_dir():

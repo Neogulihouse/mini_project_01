@@ -6,8 +6,8 @@
 
   [시세 엔진]  더미 가격 = 실제 전일 종가(tickers의 마지막 prev_closing_price) x (1 ± 15~25%)
                종목마다 변화율이 위험(20% 이상) ↔ 경고(15~20%)를 번갈아 오간다
-               - 1초마다: DB dummy_prices에 지금 더미 가격을 덮어씀 (차단 판정이 이 값을 읽음)
-               - 1분마다: DB dummy_tickers에 1줄 추가 (이력)
+               - 1초마다: 서버 POST /api/dummy/prices 로 지금 더미 가격을 보냄 (서버가 dummy_prices에 덮어씀)
+               - 1분마다: 같은 요청에 minute=true를 붙여 서버가 dummy_tickers에 1줄 추가 (이력)
                - 30초마다 실제 전일 종가를 다시 읽는다 (KST 0시에 바뀜)
                - latest.json·tickers는 건드리지 않고, 급등락 알림도 만들지 않는다
   [거래 엔진]  detector API(POST /api/trades)로 거래를 계속 보낸다 (가격은 안 보냄, 서버가 dummy_prices를 읽음)
@@ -31,7 +31,7 @@
 시작할 때 이전에 만든 더미 데이터를 모두 지우고 새로 시작한다 (--keep이면 안 지움).
   지우는 것: dummy_prices, dummy_tickers, trades(거래), blocks(차단), 차단 알림(BLOCK)과 그 처리 이력
   남기는 것: 실제 시세(tickers, latest.json), 급등락·거래량 알림, 일 캔들, 사용자(users), 담당자
-시세 엔진은 DB에 직접 쓰므로 DB 접속 정보(DB_HOST 등)가 필요하다. 거래 엔진은 API만 쓰므로 --api에 ALB 주소를 넣어도 된다.
+시세 엔진과 거래 엔진 모두 서버 API만 쓴다. DB에 직접 접속하지 않으므로 DB 접속 정보가 필요 없다. --api에 서버(ALB) 주소, --token에 서버 DUMMY_TOKEN을 넣는다.
 """
 import argparse
 import getpass
@@ -137,45 +137,39 @@ def real_prev_close(cur, market):
     return (float(c["p"]), None) if c else (None, None)
 
 
-def init_engines(cur, markets, rng, args):
+def init_engines_api(state, rng, args):
+    """서버 /api/dummy/state 응답으로 시세 엔진을 만든다 (DB에 직접 접속하지 않음)."""
     engines = {}
-    for m in markets:
-        prev, at = real_prev_close(cur, m)
+    for s_ in state:
+        m, prev = s_["market"], s_["real_prev_close"]
         if prev is None:
-            raise SystemExit(f"{m}: 실제 시세(tickers)·일 캔들이 없습니다. run_backend.py(실제 수집)를 먼저 켜세요.")
-        if at is not None and at.date() != collector.now_kst_minute().date():
-            say(f"[시세] 경고: {m} 실제 시세가 오늘 것이 아니에요 (마지막 {at}). run_backend.py 실제 수집이 켜져 있는지 확인")
+            raise SystemExit(f"{m}: 실제 시세(tickers)·일 캔들이 없습니다. 서버의 run_backend.py(실제 수집)를 먼저 켜세요.")
+        if s_["real_checked_at"] and s_["real_checked_at"][:10] != collector.now_kst_minute().date().isoformat():
+            say(f"[시세] 경고: {m} 실제 시세가 오늘 것이 아니에요 (마지막 {s_['real_checked_at']}). 서버 실제 수집이 켜져 있는지 확인")
         # 직전에 쓰던 더미 가격이 있고 기준(전일 종가)이 같으면 그 변화율에서 이어간다
-        cur.execute("SELECT dummy_price, prev_closing_price FROM dummy_prices WHERE market = %s", (m,))
-        row = cur.fetchone()
         rate = 0.0
-        if row and abs(float(row["prev_closing_price"]) - prev) < 1e-9:
-            rate = float(row["dummy_price"]) / prev - 1
+        if s_["dummy_price"] is not None and abs(s_["dummy_prev_close"] - prev) < 1e-9:
+            rate = s_["dummy_price"] / prev - 1
         engines[m] = PriceEngine(m, prev, rate, random.Random(rng.random()), args)
     return engines
 
 
-UPSERT_NOW = """INSERT INTO dummy_prices (market, dummy_price, prev_closing_price, change_rate, level, updated_at)
-VALUES (%s, %s, %s, %s, %s, %s)
-ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price), prev_closing_price = VALUES(prev_closing_price),
-  change_rate = VALUES(change_rate), level = VALUES(level), updated_at = VALUES(updated_at)"""
-UPSERT_MINUTE = """INSERT INTO dummy_tickers (market, dummy_price, prev_closing_price, change_rate, level, collected_at)
-VALUES (%s, %s, %s, %s, %s, %s)
-ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price), prev_closing_price = VALUES(prev_closing_price),
-  change_rate = VALUES(change_rate), level = VALUES(level)"""
-
-
 def price_loop(args, rng, levels):
-    """levels: 종목 → 지금 더미 단계 (거래 엔진의 큰손이 종목을 고를 때 씀)."""
-    conn = collector.db.get_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT market FROM markets ORDER BY market")
-    markets = [r["market"] for r in cur.fetchall()]
-    engines = init_engines(cur, markets, rng, args)
-    conn.commit()
+    """levels: 종목 → 지금 더미 단계 (거래 엔진의 큰손이 종목을 고를 때 씀).
+    1초마다 서버 POST /api/dummy/prices 로 보낸다 (1분마다 minute=true → 1분 이력 저장)."""
+    base = args.api.rstrip("/")
+    sess = requests.Session()
+    headers = {"X-Dummy-Token": args.token}
+
+    def fetch_state():
+        r = sess.get(f"{base}/api/dummy/state", headers=headers, timeout=5)
+        r.raise_for_status()
+        return r.json()
+
+    engines = init_engines_api(fetch_state(), rng, args)
     say("[시세] 더미 시작: " + ", ".join(
         f"{m} {e.base * 100:+.1f}% (전일 종가 {e.prev:,g})" for m, e in engines.items())
-        + "  (1초마다 dummy_prices, 1분마다 dummy_tickers)")
+        + "  (1초마다 서버 dummy_prices, 1분마다 dummy_tickers)")
     last_minute, last_prev_check = None, time.time()
     while not stop.is_set():
         t0 = time.time()
@@ -184,67 +178,39 @@ def price_loop(args, rng, levels):
             now_min = now.replace(second=0)
             if t0 - last_prev_check >= 30:          # 실제 전일 종가가 바뀌었는지 (KST 0시)
                 last_prev_check = t0
-                for m, e in engines.items():
-                    prev, _ = real_prev_close(cur, m)
-                    if prev and abs(prev - e.prev) > 1e-9:
+                for s_ in fetch_state():
+                    e = engines.get(s_["market"])
+                    prev = s_["real_prev_close"]
+                    if e and prev and abs(prev - e.prev) > 1e-9:
                         e.set_prev(prev)
-                        say(f"[시세] {m} 실제 전일 종가가 바뀌어 기준을 갱신했어요: {prev:,g}")
-            rows = []
+                        say(f"[시세] {s_['market']} 실제 전일 종가가 바뀌어 기준을 갱신했어요: {prev:,g}")
+            rows, payload = [], []
             for m, e in engines.items():
                 price, rate = e.step()
                 lv = rules.price_level(rate)
                 levels[m] = lv
                 rows.append((m, price, e.prev, rate, lv))
-            cur.executemany(UPSERT_NOW, [(*r, now) for r in rows])
-            if now_min != last_minute:
-                cur.executemany(UPSERT_MINUTE, [(*r, now_min) for r in rows])
+                payload.append({"market": m, "dummy_price": price, "prev_closing_price": e.prev,
+                                "change_rate": rate, "level": lv})
+            minute = now_min != last_minute
+            r = sess.post(f"{base}/api/dummy/prices", json={"rows": payload, "minute": minute},
+                          headers=headers, timeout=5)
+            r.raise_for_status()
+            if minute:
                 last_minute = now_min
                 say(f"[시세] {now_min:%H:%M} 더미 " + " | ".join(
                     f"{m[4:]} {rate * 100:+.1f}% {LEVEL_KO[lv]}" for m, _, _, rate, lv in rows))
-            conn.commit()
-        except Exception as ex:  # DB 연결이 끊겨도 다음 초에 다시 시도
-            say(f"[시세 오류] {ex!r} → 재연결 시도")
-            try:
-                conn.close()
-            except Exception:
-                pass
+        except Exception as ex:  # 네트워크가 잠깐 끊겨도 다음 초에 다시 보낸다
+            say(f"[시세 오류] {ex!r} → 잠시 후 다시 시도")
             time.sleep(2)
-            try:
-                conn = collector.db.get_connection()
-                cur = conn.cursor()
-            except Exception as ex2:
-                say(f"[시세 오류] 재연결 실패: {ex2!r}")
         stop.wait(max(0.0, 1.0 - (time.time() - t0)))
 
 
-RESET_STEPS = [
-    # (설명, SQL) 외래 키 순서대로: 처리 이력 → 차단 → 차단 알림 → 거래 → 더미 가격
-    ("차단 알림 처리 이력", "DELETE h FROM alert_history h JOIN alerts a ON a.alert_id = h.alert_id "
-                            "WHERE a.alert_type = 'BLOCK'"),
-    ("차단", "DELETE FROM blocks"),
-    ("차단 알림", "DELETE FROM alerts WHERE alert_type = 'BLOCK'"),
-    ("거래", "DELETE FROM trades"),
-    ("더미 1분 이력", "DELETE FROM dummy_tickers"),
-    ("더미 현재가", "DELETE FROM dummy_prices"),
-]
-
-
-def reset_dummy_data():
-    """이전에 만든 더미 데이터를 모두 지운다. 실제 시세·급등락/거래량 알림·사용자는 그대로 둔다."""
-    conn = collector.db.get_connection()
-    try:
-        cur = conn.cursor()
-        counts = []
-        for name, sql in RESET_STEPS:
-            cur.execute(sql)
-            counts.append(f"{name} {cur.rowcount}")
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-    say("[초기화] 이전 더미 데이터 삭제: " + ", ".join(counts))
+def reset_dummy_data(args):
+    """서버에 이전 더미 데이터 삭제를 요청한다. 실제 시세·급등락/거래량 알림·사용자는 그대로 둔다."""
+    r = requests.post(f"{args.api.rstrip('/')}/api/dummy/reset", headers={"X-Dummy-Token": args.token}, timeout=30)
+    r.raise_for_status()
+    say("[초기화] 이전 더미 데이터 삭제: " + ", ".join(f"{k} {v}" for k, v in r.json()["deleted"].items()))
 
 
 # ─────────────────────────────
@@ -409,15 +375,15 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--duration", type=int, default=0, help="실행 초 (0이면 Ctrl+C까지)")
     ap.add_argument("--keep", action="store_true", help="시작할 때 이전 더미 데이터를 지우지 않음")
+    ap.add_argument("--token", default="", help="서버의 DUMMY_TOKEN과 같은 값 (없으면 환경변수 DUMMY_TOKEN 또는 입력)")
     ap.add_argument("--quiet", action="store_true", help="거래 1건씩 찍는 로그를 끄고 차단·요약만 보기")
     args = ap.parse_args()
     if args.no_price and args.no_trades:
         raise SystemExit("둘 다 끄면 할 일이 없어요.")
-    need_db = not args.no_price or not args.keep
-    if need_db and "DB_PASSWORD" not in os.environ:
-        os.environ["DB_PASSWORD"] = getpass.getpass("MySQL 비밀번호 (입력해도 화면에 안 보여요): ")
+    if not args.token:
+        args.token = os.environ.get("DUMMY_TOKEN", "") or getpass.getpass("서버 더미 API 토큰 (화면에 안 보여요): ")
     if not args.keep:
-        reset_dummy_data()
+        reset_dummy_data(args)
     rng = random.Random(args.seed)
     levels = {}   # 시세 엔진 → 거래 엔진 (종목별 지금 더미 단계)
 

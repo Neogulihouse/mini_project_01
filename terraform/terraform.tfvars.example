@@ -1,0 +1,12 @@
+# 이 파일을 복사해서 terraform.tfvars로 만든다. 실제 terraform.tfvars는 commit하지 않는다.
+# DB 비밀번호는 자동으로 만들어져 Secrets Manager에 저장된다 (따로 적을 필요 없음)
+
+region            = "ap-southeast-2"
+name_prefix       = "ai-cp2-11"
+eks_version       = "1.32"
+admin_cidrs       = ["0.0.0.0/0"]   # 운영 시 관리자 IP로 바꾼다
+db_username       = "coin_admin"
+db_instance_class = "db.t4g.micro"
+github_owner      = "Neogulihouse"
+github_ci_repo    = "mini_project_01"
+additional_admin_principal_arns = []   # 팀원 IAM ARN을 넣는다. 예: ["arn:aws:iam::123456789012:user/팀원"]

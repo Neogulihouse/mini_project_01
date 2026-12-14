@@ -7,3 +7,10 @@ venv/
 # 가격 저장소: collector가 1초마다 덮어쓰는 파일
 prices/latest.json
 prices/*.tmp
+
+# Terraform: 상태 파일과 실제 값(tfvars)은 commit하지 않는다. 예시(.example)만 올린다.
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!terraform.tfvars.example
