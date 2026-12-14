@@ -10,7 +10,7 @@ name: Application CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, seokjin] # seokjin: 팀 main에 합치기 전까지 이 브랜치에서도 배포 (합친 뒤 지울 것)
     paths:
       - "dashboard/**"
       - "detector/**"
@@ -19,7 +19,7 @@ on:
       - "scripts/**"
       - ".github/workflows/ci.yml"
   push:
-    branches: [main]
+    branches: [main, seokjin] # seokjin: 팀 main에 합치기 전까지 이 브랜치에서도 배포 (합친 뒤 지울 것)
     paths:
       - "dashboard/**"
       - "detector/**"
