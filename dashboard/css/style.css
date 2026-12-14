@@ -34,8 +34,7 @@ button { font-family: inherit; cursor: pointer; }
 
 .main { margin-left: 240px; flex: 1; min-width: 0; }
 .topbar { display: flex; align-items: center; gap: 12px; background: #fff; border-bottom: 1px solid var(--line); padding: 14px 28px; position: sticky; top: 0; z-index: 5; }
-.greeting { margin: 0; font-size: 18px; font-weight: 700; flex: 1; min-width: 0; }
-.search { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; height: 40px; width: 280px; color: var(--muted); }
+.search { margin-left: auto; display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; height: 40px; width: 280px; color: var(--muted); }
 .search input { border: 0; background: transparent; outline: 0; font: inherit; color: var(--text); width: 100%; }
 .search:focus-within { border-color: var(--accent); }
 .icon-btn { position: relative; width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: #fff; color: var(--muted); display: grid; place-items: center; flex: none; }
@@ -146,7 +145,6 @@ button { font-family: inherit; cursor: pointer; }
   .nav-item { padding: 10px 12px; flex: none; }
   .main { margin-left: 0; }
   .topbar { flex-wrap: wrap; gap: 8px; padding: 12px 14px; position: static; }
-  .greeting { flex: 1 1 100%; font-size: 16px; order: -1; }
   .search { flex: 1; width: auto; min-width: 0; }
   .content { padding: 14px; }
   .market-row { grid-template-columns: 1fr; }
