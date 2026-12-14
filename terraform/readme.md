@@ -9,7 +9,7 @@ AI_data_engineer_workspace\
 └── mini_project_01_cd\   CD 레포: k8s\, argocd\, monitoring\, scripts\cd.py
 ```
 
-## 만드는 것 (시드니 ap-southeast-2, 이름 앞부분 ai-cp2-07-eks-auto)
+## 만드는 것 (시드니 ap-southeast-2, 이름 앞부분 ai-cp2-01-eks-auto)
 | 파일 | 내용 |
 |---|---|
 | `05_vpc.tf` | VPC 10.0.0.0/16, AZ a·c, public(ALB·NAT) / app(노드) / db(RDS) 서브넷 각 2개, NAT 1개 |

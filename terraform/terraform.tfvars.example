@@ -4,7 +4,7 @@
 
 aws_region   = "ap-southeast-2"
 environment  = "dev"
-project_name = "ai-cp2-07-eks-auto"
+project_name = "ai-cp2-01-eks-auto"
 
 # GitHub Actions OIDC: 이 저장소·브랜치에서만 ECR push 허용
 github_owner      = "Neogulihouse"

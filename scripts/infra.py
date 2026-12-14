@@ -27,8 +27,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # 레포 루트
 INFRA = ROOT / "terraform"
-APP_NAMESPACE = "ai-cp2-07"
-ARGO_APPS = ["ai-cp2-07-monitoring", "ai-cp2-07"]
+APP_NAMESPACE = "ai-cp2-01"
+ARGO_APPS = ["ai-cp2-01-monitoring", "ai-cp2-01"]
 
 
 # ─────────────────────────────

@@ -2,7 +2,7 @@
 # 반복·조합 값
 # ───────────────────────────
 locals {
-  # EKS 클러스터 이름: ai-cp2-07-eks-auto-dev-ct
+  # EKS 클러스터 이름: ai-cp2-01-eks-auto-dev-ct
   cluster_name = "${var.project_name}-${var.environment}-ct"
 
   # AZ 키 (a, c) → 서브넷을 for_each로 만든다
