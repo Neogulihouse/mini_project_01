@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 import blocking
+import k8s_status
 from db import get_db
 
 KST = timezone(timedelta(hours=9))
@@ -768,7 +769,8 @@ def infra_status(conn=Depends(get_db)):
 
     - detector·DB·수집기 상태: 실제 측정 (DB 응답 시간, 마지막 수집 시각)
     - dashboard: 이 서버에서는 확인할 수 없어 환경변수 DASHBOARD_STATUS 값 (기본 ok)
-    - HPA·파드·플랫폼: 쿠버네티스 연동 전이라 이 서버 1개 기준 값과 환경변수 값
+    - HPA·파드: 쿠버네티스 안이면 API 서버에서 읽은 실제 값 (k8s_status.py), 밖이면 이 서버 1개 기준 고정값
+    - 플랫폼: 환경변수 값
     """
     now = now_kst()
     t0 = time.perf_counter()
@@ -784,6 +786,7 @@ def infra_status(conn=Depends(get_db)):
     age = (now - last).total_seconds() if last else None
     col_status = "ok" if age is not None and age <= 120 else "slow" if age is not None and age <= 600 else "down"
     version = os.environ.get("APP_VERSION", "local")
+    k8s = k8s_status.read_status()
     return {
         "services": [
             {"key": "dashboard", "name": "dashboard (nginx)", "role": "정적 화면 · API 프록시",
@@ -804,11 +807,14 @@ def infra_status(conn=Depends(get_db)):
             "success_rate_24h": round(min(minutes_24h, 1440) / 1440 * 100, 1),
             "next_run_at": iso((last or now) + timedelta(minutes=1)),
         },
-        "hpa": {"current": int(os.environ.get("HPA_CURRENT", "1")), "min": int(os.environ.get("HPA_MIN", "1")),
-                "max": int(os.environ.get("HPA_MAX", "3")), "cpu_pct": 0,
-                "target_pct": int(os.environ.get("HPA_TARGET", "60"))},
-        "pods": [{"name": POD_NAME, "node": socket.gethostname(), "status": "Running", "restarts": 0,
-                  "cpu_m": 0, "mem_mi": 0}],
+        # 쿠버네티스 안이면 API 서버에서 읽은 실제 값, 밖(로컬)이거나 실패하면 고정값
+        "hpa": k8s["hpa"] if k8s else {
+            "current": int(os.environ.get("HPA_CURRENT", "1")), "desired": int(os.environ.get("HPA_CURRENT", "1")),
+            "min": int(os.environ.get("HPA_MIN", "1")), "max": int(os.environ.get("HPA_MAX", "3")),
+            "cpu_pct": 0, "target_pct": int(os.environ.get("HPA_TARGET", "60"))},
+        "pods": k8s["pods"] if k8s else [{"name": POD_NAME, "node": socket.gethostname(), "status": "Running",
+                                          "restarts": 0, "cpu_m": 0, "mem_mi": 0}],
+        "k8s_live": bool(k8s),
         "platform": {
             "region": os.environ.get("PLATFORM_REGION", "로컬 PC"),
             "cluster": os.environ.get("PLATFORM_CLUSTER", "-"),

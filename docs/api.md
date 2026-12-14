@@ -228,12 +228,15 @@
 - `fp_trend`: 그날 발생한 알림 중 종결된 것의 오탐률
 
 ## GET /api/infra/status
-**로컬 단계에서는 이 서버가 직접 잴 수 있는 것만 실제 값이다.**
 - 실제 측정: DB 응답 시간·버전, 수집기 상태(마지막 `API` 시세가 2분 이내면 정상, 10분 이내면 지연, 그 외 장애), 24시간 수집 성공률(1분 수집 횟수 ÷ 1440)
-- 고정값·환경변수: dashboard 상태(`DASHBOARD_STATUS`, 기본 ok), HPA(현재 1, 최소 1, 최대 3, 목표 60%, CPU 0), 파드(이 서버 1개), 플랫폼(로컬 PC)
-- 인프라 단계(쿠버네티스)에서 실제 값으로 바꿀 예정
+- **HPA·파드 (쿠버네티스 안)**: detector가 ServiceAccount `was`(CD 레포 `k8s/base/was-rbac.yaml`, 읽기 전용)로 쿠버네티스 API를 직접 읽는다 (`detector/k8s_status.py`, Pod마다 2초 캐시).
+  - `hpa`: HPA `HPA_NAME`(기본 `was`)의 `current`(지금 replica), `desired`(늘리거나 줄이려는 replica), `min`, `max`, `cpu_pct`(HPA가 본 평균 CPU %), `target_pct`
+  - `pods[]`: 네임스페이스의 모든 파드 이름·노드·상태·재시작 횟수. CPU(`cpu_m`)·메모리(`mem_mi`)는 metrics API가 없으면 0
+  - `k8s_live`: 위 값을 실제로 읽었으면 `true`. 쿠버네티스 밖(로컬)이거나 읽기 실패면 `false` → HPA는 환경변수 고정값(`HPA_CURRENT`·`HPA_MIN`·`HPA_MAX`·`HPA_TARGET`, CPU 0), 파드는 이 서버 1개
+- 고정값·환경변수: dashboard 상태(`DASHBOARD_STATUS`, 기본 ok), 플랫폼(`PLATFORM_*`)
+- 화면은 1초마다 부른다. 부하 때문에 응답이 3초를 넘겨도 한 번 받은 실제 값이 있으면 예시 데이터로 바꾸지 않고 마지막 값을 보여 준다.
 
-필드는 `services[]`, `collector`, `hpa`, `pods[]`, `platform`. 모양은 `dashboard/js/mock-extra.js`의 `buildInfra()`와 같다.
+필드는 `services[]`, `collector`, `hpa`, `pods[]`, `platform`, `k8s_live`. 모양은 `dashboard/js/mock-extra.js`의 `buildInfra()`와 같다.
 
 ## POST /api/trades
 거래 1건 접수 → 차단 판정 (더미 거래 생성기·시연용). **더미 가격이 위험 단계인 종목에서만** 차단한다. 요청에 가격은 안 보낸다 (서버가 `dummy_prices`를 읽는다).

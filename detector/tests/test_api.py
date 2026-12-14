@@ -297,7 +297,8 @@ class DashboardShapeTest(unittest.TestCase):
         self.assertTrue({"date", "open", "close", "volume", "trade_value"} <= set(h[0]))
 
         infra = self.get("/api/infra/status")
-        self.assertEqual(set(infra), {"services", "collector", "hpa", "pods", "platform"})
+        self.assertEqual(set(infra), {"services", "collector", "hpa", "pods", "platform", "k8s_live"})
+        self.assertFalse(infra["k8s_live"])  # 로컬 테스트는 쿠버네티스 밖
 
         for path in ["/health", "/health/db", "/api/blocks/active", "/api/blocks/history?limit=20",
                      "/api/trades", "/api/markets/KRW-BTC/tickers", "/api/dummy/prices"]:

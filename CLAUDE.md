@@ -66,6 +66,7 @@
   `/api/markets/{market}/history`, `/api/stats`, `/api/infra/status`, POST/GET `/api/trades`, GET `/api/dummy/prices`·`/api/dummy/state`, POST `/api/dummy/prices`·`/api/dummy/reset`(토큰), `/health`, `/health/db`
 - 응답 값: 코드값 소문자(`price_up`, `caution`, `open/checking/done/false_positive`), 시각 `"...+09:00"`.
 - 모든 응답에 `X-Pod-Name` 헤더(Pod 이름).
+- `/api/infra/status`의 HPA·파드: 쿠버네티스 안이면 실제 값(`detector/k8s_status.py`, ServiceAccount `was` 읽기 전용 = CD 레포 `k8s/base/was-rbac.yaml`), 로컬이면 고정값.
 
 ## 실행 (Windows cmd 기준)
 **한 번에 실행 (로컬)**: 레포 폴더에서 `python run_backend.py` → detector 서버 + collector가 같이 뜬다.
@@ -113,4 +114,3 @@ DOGE 주의 -10.56% → 경고 -17.52% → 위험 -20.07%. 다시 돌려도 알�
 - 차단 알림 단계 라벨(현재 임시로 DANGER, `detector/blocking.py`의 BLOCK_ALERT_LEVEL)
 - 차단 해제 직후 재차단 (통과된 당일 누적이 그대로라 작은 거래로도 다시 걸릴 수 있음)
 - 기준을 넘긴 거래 자체를 거절할지 통과시킬지 (현재 거절)
-- 인프라 화면: 로컬에서는 HPA·파드·플랫폼이 고정값 (쿠버네티스 단계에서 실제 값으로)

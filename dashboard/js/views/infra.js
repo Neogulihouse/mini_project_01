@@ -52,7 +52,14 @@ export async function mount(root, ctx) {
     const gt = el("div", "gauge-target"); gt.style.left = h.target_pct + "%";
     append(g, gf, gt);
     hpa.appendChild(g);
-    hpa.appendChild(el("p", "muted note", h.cpu_pct > h.target_pct ? "목표를 넘어 replica 를 늘리는 중이에요." : "목표 이내라서 현재 replica 를 유지해요."));
+    const desired = h.desired ?? h.current;
+    const note = desired > h.current ? "목표를 넘어 replica 를 " + h.current + " → " + desired + "개로 늘리는 중이에요."
+      : desired < h.current ? "부하가 줄어 replica 를 " + h.current + " → " + desired + "개로 줄이는 중이에요."
+      : h.cpu_pct > h.target_pct ? (h.current >= h.max ? "목표를 넘었지만 이미 최대 replica 예요." : "목표를 넘어 replica 를 늘릴 예정이에요.")
+      : "목표 이내라서 현재 replica 를 유지해요.";
+    hpa.appendChild(el("p", "muted note", note));
+    if (d.k8s_live === false) hpa.appendChild(el("p", "muted note", "쿠버네티스 밖에서 실행 중이라 고정값이에요."));
+    if (stale) hpa.appendChild(el("p", "muted note", "서버 응답이 늦어 " + fmtTimeSec(lastOkAt) + " 값을 보여 주고 있어요."));
 
     clear(pt.tbody);
     d.pods.forEach(p => {
@@ -71,11 +78,23 @@ export async function mount(root, ctx) {
     append(g2, kv("리전", pl.region), kv("클러스터", pl.cluster), kv("배포", pl.deploy), kv("마지막 동기화", fmtTime(pl.last_sync_at) + " · " + pl.sync_status));
     plat.appendChild(g2);
   }
+  // 부하 중에는 응답이 3초를 넘겨 실패할 수 있다. 한 번이라도 실제 값을 받았으면
+  // 예시 데이터로 바꾸지 않고 마지막 실제 값을 그대로 두고 "응답 지연" 표시만 한다.
+  let lastOk = null, lastOkAt = null, stale = false;
   async function load() {
     const r = await getJSON("/api/infra/status", buildInfra);
     if (!alive) return;
-    ctx.setStatus(r.source === "mock");
-    draw(r.data);
+    if (r.source === "api") {
+      lastOk = r.data; lastOkAt = new Date().toISOString(); stale = false;
+      ctx.setStatus(false);
+      draw(r.data);
+    } else if (lastOk) {
+      stale = true;
+      draw(lastOk);
+    } else {
+      ctx.setStatus(true);
+      draw(r.data);
+    }
   }
   await load();
   return { refresh: load, destroy() { alive = false; } };
