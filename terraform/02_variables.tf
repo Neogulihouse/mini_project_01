@@ -102,6 +102,11 @@ variable "github_branch" {
   description = "ECR push를 허용할 브랜치"
   type        = string
 }
+variable "github_extra_branches" {
+  default     = []
+  description = "github_branch 외에 ECR push를 허용할 브랜치 목록 (예: [\"seokjin\"])"
+  type        = list(string)
+}
 variable "github_owner_id" {
   default     = ""
   description = "GitHub 소유자 숫자 ID (gh api orgs/OWNER --jq .id). 비우면 이름 기반 subject만 허용"

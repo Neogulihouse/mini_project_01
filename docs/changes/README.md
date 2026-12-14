@@ -18,6 +18,7 @@
 | 2026-12-11 | [2026-12-11-settings-autosave.md](2026-12-11-settings-autosave.md) | 설정 "표시" 제목·저장 버튼 삭제, 토글 즉시 저장 |
 | 2026-12-11 | [2026-12-11-remove-cases.md](2026-12-11-remove-cases.md) | 대시보드에서 사건 메뉴·화면 삭제 |
 | 2026-12-11 | [2026-12-11-blocks-release-duplicate.md](2026-12-11-blocks-release-duplicate.md) | 수동 해제 직후 차단 이력 2줄·재차단 미표시 수정 |
+| 2026-12-14 | [2026-12-14-ci-oidc-role.md](2026-12-14-ci-oidc-role.md) | CI OIDC 역할 인증 실패 수정 (01 역할, seokjin 허용, 숫자 ID sub) |
 
 ## 템플릿
 

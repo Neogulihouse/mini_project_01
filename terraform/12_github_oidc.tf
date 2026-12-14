@@ -11,10 +11,14 @@ locals {
 
   # 토큰의 sub 값. 기본 형식(repo:소유자/저장소:ref:...)과
   # 숫자 ID가 들어간 형식(repo:소유자@ID/저장소@ID:ref:...) 둘 다 허용한다 (저장소 설정에 따라 다름)
-  github_actions_ci_subjects = compact([
-    "repo:${var.github_owner}/${var.github_repository}:ref:refs/heads/${var.github_branch}",
-    var.github_owner_id != "" && var.github_repository_id != "" ? "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repository}@${var.github_repository_id}:ref:refs/heads/${var.github_branch}" : "",
-  ])
+  # 허용 브랜치 = github_branch + github_extra_branches (예: 팀 main에 합치기 전 작업 브랜치)
+  github_actions_ci_branches = distinct(concat([var.github_branch], var.github_extra_branches))
+  github_actions_ci_subjects = compact(flatten([
+    for b in local.github_actions_ci_branches : [
+      "repo:${var.github_owner}/${var.github_repository}:ref:refs/heads/${b}",
+      var.github_owner_id != "" && var.github_repository_id != "" ? "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repository}@${var.github_repository_id}:ref:refs/heads/${b}" : "",
+    ]
+  ]))
 }
 
 # OIDC provider는 AWS 계정에 1개만 있을 수 있다. 이미 있으면 create_github_oidc_provider = false
