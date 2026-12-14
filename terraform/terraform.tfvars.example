@@ -3,7 +3,7 @@
 
 region            = "ap-southeast-2"
 name_prefix       = "ai-cp2-11"
-eks_version       = "1.32"
+eks_version       = "1.35"
 admin_cidrs       = ["0.0.0.0/0"]   # 운영 시 관리자 IP로 바꾼다
 db_username       = "coin_admin"
 db_instance_class = "db.t4g.micro"

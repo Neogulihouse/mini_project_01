@@ -21,7 +21,7 @@ variable "vpc_cidr" {
 variable "eks_version" {
   description = "EKS Kubernetes 버전 (실제 지원 버전은 apply 전에 aws eks describe-cluster-versions로 확인)"
   type        = string
-  default     = "1.32"
+  default     = "1.35"
 }
 
 variable "admin_cidrs" {
