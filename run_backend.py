@@ -1,7 +1,7 @@
 """백엔드 한 번에 실행: detector 서버 + collector 수집기를 같이 띄운다 (로컬 실행용).
 
 레포 폴더에서:
-  python run_backend.py                  서버 + 실시간 수집 (1초마다 빗썸 현재가 → prices/latest.json → 대시보드,
+  python run_backend.py                  서버 + 실시간 수집 (1초마다 빗썸 현재가 → DB latest_prices → 대시보드,
                                          1분마다 DB 저장·급등락 판정, 하루 1번 일 캔들)
   python run_backend.py --collector demo 서버 + 12/5 폭락 재생(1분치를 1초씩, 지금 시각으로) → 시연용
   python run_backend.py --collector none 서버만 (docs/backend-test.md 순서대로 확인할 때)
@@ -11,7 +11,7 @@
 - DB 비밀번호는 DB_PASSWORD 환경변수가 없으면 실행할 때 물어본다 (화면에 안 보임)
 - DB나 테이블이 없으면 db/schema.sql, db/seed.sql을 자동으로 넣는다 (있는 데이터는 그대로)
 
-쿠버네티스에서는 이 파일을 쓰지 않는다. detector는 Deployment, collector는 CronJob으로 따로 돈다.
+쿠버네티스에서는 이 파일을 쓰지 않는다. detector는 Deployment, collector는 Deployment 1개(loop)로 따로 돈다.
 (detector Pod가 여러 개로 늘어날 때 수집기까지 같이 늘어나면 시세를 중복으로 넣기 때문)
 """
 import argparse
@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 REQUIRED_TABLES = {"markets", "tickers", "daily_candles", "users", "trades",
                    "staff", "alerts", "blocks", "alert_history", "cases",
-                   "dummy_prices", "dummy_tickers"}
+                   "dummy_prices", "dummy_tickers", "latest_prices"}
 # (예전 DB의 trades에 더미 컬럼을 추가하는 건 detector가 시작할 때 한다: detector/migrate.py)
 DEMO_MARKETS = ["KRW-BTC", "KRW-ETH", "KRW-DOGE"]
 

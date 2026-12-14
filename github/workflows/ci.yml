@@ -2,10 +2,10 @@
 #                           → CD 레포(mini_project_01_cd)의 k8s/overlays/dev 이미지 태그를 PAT로 커밋 → Argo CD가 감지해 배포
 #
 # 필요한 GitHub 설정 (python scripts/infra.py github-vars 가 등록)
-#   Variables: AWS_REGION, AWS_ROLE_ARN, ECR_WEB_REPOSITORY, ECR_WAS_REPOSITORY, ECR_COLLECTOR_REPOSITORY,
-#              CD_REPOSITORY (예: Neogulihouse/mini_project_01_cd)
+#   Variables: AWS_REGION, AWS_ROLE_ARN, ECR_DASHBOARD_REPOSITORY, ECR_DETECTOR_REPOSITORY, ECR_COLLECTOR_REPOSITORY,
+#              CD_REPOSITORY (예: chooiie66/mini_project_01_cd)
 #              CI_ENABLED = true  ← true일 때만 빌드·push·배포. 인프라가 없을 때는 검사만 한다
-#   Secrets:   CD_REPOSITORY_TOKEN ← CD 레포에 쓰기 권한이 있는 PAT (그림 04의 "PAT (write)")
+#   Secrets:   CD_REPO_TOKEN ← CD 레포에 쓰기 권한이 있는 PAT (그림 04의 "PAT (write)")
 name: Application CI
 
 on:
@@ -71,7 +71,7 @@ jobs:
           pip install -q -r collector/requirements.txt
           cd collector && python -m unittest discover tests
 
-      - name: 이미지 빌드 + 헬스체크 (web, was, collector)
+      - name: 이미지 빌드 + 헬스체크 (dashboard, detector, collector)
         run: |
           set -euo pipefail
           docker build -t ci-web dashboard
@@ -91,7 +91,7 @@ jobs:
           exit 1
 
   # ───────────────────────────
-  # 2) 빌드·push: GitHub OIDC → AWS 임시 자격 증명 → ECR (web, was, collector 병렬)
+  # 2) 빌드·push: GitHub OIDC → AWS 임시 자격 증명 → ECR (dashboard, detector, collector 병렬)
   # ───────────────────────────
   build-and-push:
     name: Build and push ${{ matrix.app }}
@@ -105,9 +105,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - app: web
+          - app: dashboard
             context: dashboard
-          - app: was
+          - app: detector
             context: detector
           - app: collector
             context: collector
@@ -119,12 +119,12 @@ jobs:
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
-          ECR_WEB_REPOSITORY: ${{ vars.ECR_WEB_REPOSITORY }}
-          ECR_WAS_REPOSITORY: ${{ vars.ECR_WAS_REPOSITORY }}
+          ECR_DASHBOARD_REPOSITORY: ${{ vars.ECR_DASHBOARD_REPOSITORY }}
+          ECR_DETECTOR_REPOSITORY: ${{ vars.ECR_DETECTOR_REPOSITORY }}
           ECR_COLLECTOR_REPOSITORY: ${{ vars.ECR_COLLECTOR_REPOSITORY }}
         run: |
           set -euo pipefail
-          for name in AWS_REGION AWS_ROLE_ARN ECR_WEB_REPOSITORY ECR_WAS_REPOSITORY ECR_COLLECTOR_REPOSITORY; do
+          for name in AWS_REGION AWS_ROLE_ARN ECR_DASHBOARD_REPOSITORY ECR_DETECTOR_REPOSITORY ECR_COLLECTOR_REPOSITORY; do
             if [ -z "${!name:-}" ]; then
               echo "[ERROR] GitHub 저장소 변수가 없습니다: ${name} (python scripts/infra.py github-vars)" >&2
               exit 1
@@ -147,15 +147,15 @@ jobs:
         env:
           APP_NAME: ${{ matrix.app }}
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
-          ECR_WEB_REPOSITORY: ${{ vars.ECR_WEB_REPOSITORY }}
-          ECR_WAS_REPOSITORY: ${{ vars.ECR_WAS_REPOSITORY }}
+          ECR_DASHBOARD_REPOSITORY: ${{ vars.ECR_DASHBOARD_REPOSITORY }}
+          ECR_DETECTOR_REPOSITORY: ${{ vars.ECR_DETECTOR_REPOSITORY }}
           ECR_COLLECTOR_REPOSITORY: ${{ vars.ECR_COLLECTOR_REPOSITORY }}
         run: |
           set -euo pipefail
           IMAGE_TAG="${GITHUB_SHA::12}"
           case "$APP_NAME" in
-            web) REPOSITORY="$ECR_WEB_REPOSITORY" ;;
-            was) REPOSITORY="$ECR_WAS_REPOSITORY" ;;
+            dashboard) REPOSITORY="$ECR_DASHBOARD_REPOSITORY" ;;
+            detector) REPOSITORY="$ECR_DETECTOR_REPOSITORY" ;;
             collector) REPOSITORY="$ECR_COLLECTOR_REPOSITORY" ;;
             *) echo "[ERROR] 지원하지 않는 앱: $APP_NAME" >&2; exit 1 ;;
           esac
@@ -217,12 +217,12 @@ jobs:
       - name: Check CD settings
         env:
           CD_REPOSITORY: ${{ vars.CD_REPOSITORY }}
-          CD_REPOSITORY_TOKEN: ${{ secrets.CD_REPOSITORY_TOKEN }}
+          CD_REPO_TOKEN: ${{ secrets.CD_REPO_TOKEN }}
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
         run: |
           set -euo pipefail
-          for name in CD_REPOSITORY CD_REPOSITORY_TOKEN AWS_REGION AWS_ROLE_ARN; do
+          for name in CD_REPOSITORY CD_REPO_TOKEN AWS_REGION AWS_ROLE_ARN; do
             if [ -z "${!name:-}" ]; then
               echo "[ERROR] CD 연결 설정이 없습니다: ${name} (python scripts/infra.py github-vars)" >&2
               exit 1
@@ -241,7 +241,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ${{ vars.CD_REPOSITORY }}
-          token: ${{ secrets.CD_REPOSITORY_TOKEN }}
+          token: ${{ secrets.CD_REPO_TOKEN }}
           ref: main
           path: cd-repo
 
@@ -259,8 +259,8 @@ jobs:
       - name: Update image tags
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
-          ECR_WEB_REPOSITORY: ${{ vars.ECR_WEB_REPOSITORY }}
-          ECR_WAS_REPOSITORY: ${{ vars.ECR_WAS_REPOSITORY }}
+          ECR_DASHBOARD_REPOSITORY: ${{ vars.ECR_DASHBOARD_REPOSITORY }}
+          ECR_DETECTOR_REPOSITORY: ${{ vars.ECR_DETECTOR_REPOSITORY }}
           ECR_COLLECTOR_REPOSITORY: ${{ vars.ECR_COLLECTOR_REPOSITORY }}
         run: |
           set -euo pipefail
@@ -269,8 +269,8 @@ jobs:
           ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
           cd cd-repo/k8s/overlays/dev
           kustomize edit set image \
-            "WEB_IMAGE=${ECR_REGISTRY}/${ECR_WEB_REPOSITORY}:${IMAGE_TAG}" \
-            "WAS_IMAGE=${ECR_REGISTRY}/${ECR_WAS_REPOSITORY}:${IMAGE_TAG}" \
+            "DASHBOARD_IMAGE=${ECR_REGISTRY}/${ECR_DASHBOARD_REPOSITORY}:${IMAGE_TAG}" \
+            "DETECTOR_IMAGE=${ECR_REGISTRY}/${ECR_DETECTOR_REPOSITORY}:${IMAGE_TAG}" \
             "COLLECTOR_IMAGE=${ECR_REGISTRY}/${ECR_COLLECTOR_REPOSITORY}:${IMAGE_TAG}"
           kustomize build . > /tmp/rendered.yaml
           test -s /tmp/rendered.yaml

@@ -1,25 +1,9 @@
-# prices/ — 가격 저장소
+# prices/ — (지금은 안 씀)
 
-대시보드 시세 카드는 **`latest.json`에 적힌 값을 그대로** 보여 준다 (detector가 1초마다 읽음).
+예전에는 collector가 1초마다 `latest.json`에 현재가를 쓰고 detector가 이 파일을 읽었다.
+쿠버네티스에서는 Pod마다 디스크가 달라 collector가 쓴 파일을 detector Pod가 볼 수 없어서,
+**현재가는 DB `latest_prices` 테이블**(종목당 1줄, 1초마다 덮어씀)로 옮겼다.
 
-| 누가 씀 | 언제 |
-|---|---|
-| collector `loop` (`python run_backend.py`) | 1초마다 빗썸 현재가로 덮어씀 |
-| collector `tick` | 실행할 때 1번 |
-
-- 파일이 **10초보다 오래되면**(수집기가 꺼짐, `--collector demo/none`) 대시보드는 DB의 마지막 1분 시세를 보여 준다 (`PRICES_MAX_AGE_SEC`).
-- 급등락 알림은 collector가 1분마다 이 값을 DB(`tickers`)에 저장한 뒤 그 값으로 판정한다.
-- **이 폴더는 실제 시세 전용이다.** 이상거래 차단용 더미 가격은 여기에 쓰지 않고 DB `dummy_prices`·`dummy_tickers`에 따로 저장한다 (`docs/api.md`의 "더미 가격 저장소").
-- `latest.json`은 git에 올리지 않는다 (`.gitignore`).
-
-형식
-```json
-{
-  "source": "bithumb",
-  "updated_at": "2026-12-11T13:50:01+09:00",
-  "markets": {
-    "KRW-BTC": {"trade_price": 63587000.0, "prev_closing_price": 64792000.0,
-                "signed_change_rate": -0.018598, "updated_at": "2026-12-11T13:50:01+09:00"}
-  }
-}
-```
+- 쓰는 곳: `collector/prices.py` `write_latest()` (collector `loop`, `tick`)
+- 읽는 곳: `detector/dashboard.py` `/api/markets` (10초 넘게 안 바뀌면 `tickers`의 1분 시세)
+- 남아 있는 `latest.json`이 있으면 지워도 된다 (`.gitignore` 대상).

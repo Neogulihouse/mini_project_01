@@ -54,10 +54,10 @@ locals {
   }
 }
 
-# ECR 저장소 3개
-#   web       = dashboard (nginx, 화면)
-#   was       = detector (FastAPI, API·차단 판정)
-#   collector = collector (빗썸 수집 CronJob)
+# ECR 저장소 3개 (앱 폴더 이름과 같게)
+#   dashboard = 화면 (nginx)            → 쿠버네티스 web Deployment
+#   detector  = API·차단 판정 (FastAPI)  → 쿠버네티스 was Deployment
+#   collector = 빗썸 시세 수집 (1초 loop) → 쿠버네티스 collector Deployment
 locals {
-  ecr_apps = toset(["web", "was", "collector"])
+  ecr_apps = toset(["dashboard", "detector", "collector"])
 }

@@ -9,13 +9,11 @@ mock.js, mock-extra.js가 기대하는 모양 그대로 맞춘다.
   - 시각: "2026-12-05T21:07:00+09:00" (KST, 시간대 표시 포함)
   - 알림 번호: "ALT-0042", 사건 번호: "CASE-012"
 """
-import json
 import os
 import socket
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -33,7 +31,6 @@ DEFAULT_ASSIGNEE = os.environ.get("DEFAULT_ASSIGNEE", "진성현")
 POD_NAME = os.environ.get("HOSTNAME") or socket.gethostname()
 STARTED_AT = time.time()
 # 가격 저장소: 대시보드 현재가는 이 파일에 적힌 값을 그대로 보여 준다 (collector가 1초마다 씀)
-PRICES_FILE = Path(os.environ.get("PRICES_FILE", Path(__file__).resolve().parent.parent / "prices" / "latest.json"))
 # 파일이 이보다 오래됐으면(수집기가 꺼짐, 재생·서버만 실행 등) DB의 마지막 1분 시세를 보여 준다
 PRICES_MAX_AGE_SEC = float(os.environ.get("PRICES_MAX_AGE_SEC", "10"))
 META_CACHE_SEC = 60  # 종목 이름·7일 평균 일 거래대금은 1분 동안 재사용 (화면이 1초마다 불러서)
@@ -612,7 +609,6 @@ def release_block(user: str, body: ReleaseIn, conn=Depends(get_db)):
 # ─────────────────────────────
 # 종목 시세
 # ─────────────────────────────
-_file_cache = {"mtime": None, "data": None}
 _meta_cache = {"at": 0.0, "date": None, "data": None}
 _cache_lock = threading.Lock()
 
@@ -625,25 +621,14 @@ def price_stage(rate):
     return "normal"
 
 
-def read_price_file():
-    """prices/latest.json → {market: {...}}. 없거나, 오래됐거나, 깨졌으면 {}.
-
-    파일이 안 바뀌었으면 다시 읽지 않는다. 깨진 경우(쓰는 도중 등)에는 마지막으로 정상이었던 값을 쓴다.
-    """
-    try:
-        st = PRICES_FILE.stat()
-    except FileNotFoundError:
-        return {}
-    if time.time() - st.st_mtime > PRICES_MAX_AGE_SEC:
-        return {}
-    with _cache_lock:
-        if _file_cache["mtime"] != st.st_mtime:
-            try:
-                data = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
-                _file_cache.update(mtime=st.st_mtime, data=data.get("markets", {}))
-            except (ValueError, OSError):
-                pass  # 이전 값 유지
-        return _file_cache["data"] or {}
+def read_latest_prices(cur, now):
+    """DB latest_prices(collector loop가 1초마다 덮어씀) → {market: row}. PRICES_MAX_AGE_SEC보다 오래된 줄은 뺀다."""
+    cur.execute(
+        """SELECT market, trade_price, prev_closing_price, signed_change_rate, updated_at FROM latest_prices
+           WHERE updated_at >= %s""",
+        (now - timedelta(seconds=PRICES_MAX_AGE_SEC),),
+    )
+    return {r["market"]: r for r in cur.fetchall()}
 
 
 def market_meta(cur, now):
@@ -666,15 +651,15 @@ def market_meta(cur, now):
 def list_markets(conn=Depends(get_db)):
     """종목별 현재가 [{market, name, trade_price, prev_closing_price, signed_change_rate, stage}].
 
-    현재가 = prices/latest.json에 적힌 값 (source "FILE"). 대시보드는 이 API를 1초마다 부른다.
-    파일이 없거나 PRICES_MAX_AGE_SEC(10초)보다 오래됐으면 DB의 마지막 1분 시세 (source "API"/"CSV").
+    현재가 = DB latest_prices (collector loop가 1초마다 덮어씀, source "LIVE"). 대시보드는 이 API를 1초마다 부른다.
+    없거나 PRICES_MAX_AGE_SEC(10초)보다 오래됐으면 DB의 마지막 1분 시세 (source "API"/"CSV").
     시세가 아직 없으면 trade_price 0(화면에서 '가격 미수집'), stage normal.
     7일 평균 일 거래대금·차단 기준 금액도 같이 준다 (차단 관리·더미 거래 생성기용).
     """
     now = now_kst()
-    live = read_price_file()
     with conn.cursor() as cur:
         meta = market_meta(cur, now)
+        live = read_latest_prices(cur, now)
         db_rows = {}
         if any(m not in live for m in meta):
             cur.execute(
@@ -691,8 +676,8 @@ def list_markets(conn=Depends(get_db)):
             continue
         lt, r = live.get(market), db_rows.get(market, {})
         if lt:
-            price, prev, rate = lt["trade_price"], lt["prev_closing_price"], lt["signed_change_rate"]
-            stage, at, source = price_stage(rate), lt.get("updated_at"), "FILE"
+            price, prev, rate = f(lt["trade_price"]), f(lt["prev_closing_price"]), f(lt["signed_change_rate"])
+            stage, at, source = price_stage(rate), iso(lt["updated_at"]), "LIVE"
         else:
             price, prev, rate = f(r.get("trade_price")), f(r.get("prev_closing_price")), f(r.get("signed_change_rate"))
             stage, at, source = (r.get("level") or "NORMAL").lower(), iso(r.get("collected_at")), r.get("source")

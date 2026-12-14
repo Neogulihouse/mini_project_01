@@ -15,7 +15,7 @@
 - **새 알림·팝업은 몇 초마다 다시 불러서(polling) 확인한다.** 서버가 먼저 알려 주는 기능(웹소켓)은 없다.
 - **로그인이 없다.** 상태 변경·메모·사건 처리를 한 사람은 요청에 `assignee`가 없으면 `진성현`(화면 코드의 `ME`, 환경변수 `DEFAULT_ASSIGNEE`)으로 기록된다.
 - **차단 규칙**: 더미 가격이 위험 단계(±20%)인 종목에서만 당일 누적 1% 이상이면 10분 차단. 종목 단계 = 더미 가격(`dummy_prices`)의 전일 종가 대비 변동률로 서버가 계산. 위험 단계가 아니거나 더미 가격이 없으면(10초 넘게 갱신 안 됨) 1%를 넘어도 통과. 아래 "더미 가격 저장소" 참고.
-- **실제 시세와 더미 가격은 따로다.** 대시보드 시세·급등락 알림 = 실제 빗썸(`tickers`, `prices/latest.json`), 차단 판정 = 더미(`dummy_prices`). 더미 가격은 화면에 안 나온다.
+- **실제 시세와 더미 가격은 따로다.** 대시보드 시세·급등락 알림 = 실제 빗썸(`latest_prices` 1초, `tickers` 1분), 차단 판정 = 더미(`dummy_prices`). 더미 가격은 화면에 안 나온다.
 - **아직 안 정한 것**: 차단 알림 단계(임시 `danger`).
 
 ### 값 형식
@@ -79,8 +79,8 @@
 
 ## GET /api/markets
 종목 3개(BTC, ETH, DOGE 순). 시세가 아직 없으면 `trade_price` 0(화면: 가격 미수집), `stage` `normal`.
-- **현재가 = `prices/latest.json`에 적힌 값** (`source` `"FILE"`). collector `loop`가 1초마다 빗썸 현재가로 덮어쓴다. 단계는 그 변화율로 계산.
-- 파일이 없거나 10초보다 오래됐으면(수집기 꺼짐, 재생·서버만 실행) DB의 마지막 1분 시세 (`source` `"API"` 또는 `"CSV"`).
+- **현재가 = DB `latest_prices`** (`source` `"LIVE"`). collector `loop`가 1초마다 빗썸 현재가로 덮어쓴다. 단계는 그 변화율로 계산. 여러 detector Pod가 같은 값을 보도록 파일이 아니라 DB에 둔다.
+- 없거나 10초보다 오래됐으면(수집기 꺼짐, 재생·서버만 실행) DB의 마지막 1분 시세 (`source` `"API"` 또는 `"CSV"`).
 - 대시보드 첫 화면은 시세 카드만 **1초마다** 이 API를 다시 부른다. 종목 이름·7일 평균은 1분 동안 재사용해서 가볍다.
 ```json
 [{"market": "KRW-BTC", "name": "비트코인", "symbol": "B",
@@ -250,32 +250,29 @@
 
 `GET /api/trades?limit=50&user_id=&status=ACCEPTED|REJECTED`: 거래 기록, 최신순. 판정에 쓴 `dummy_price`, `dummy_change_rate`(비율), `dummy_level`도 같이 나온다.
 
-## 더미 가격 저장소 (차단 판정용, 더미 생성기 담당자용)
-더미 가격은 **파일이 아니라 DB에 직접** 쓴다. 실제 시세(`tickers`, `prices/latest.json`)에는 절대 쓰지 않는다.
+## 더미 가격 API (차단 판정용, PC의 더미 생성기가 사용)
+PC의 `dummy/live_dummy.py`는 DB에 직접 붙지 않고 이 API로 보낸다 (RDS는 private). 실제 시세(`latest_prices`, `tickers`)는 건드리지 않는다.
+쓰기(POST)는 헤더 `X-Dummy-Token`이 서버 환경변수 `DUMMY_TOKEN`과 같아야 한다 (쿠버네티스: Secret `dummy-token`). `DUMMY_TOKEN`이 비어 있으면(로컬) 검사하지 않는다.
 
-| 테이블 | 쓰는 주기 | 쓰는 법 |
+| 메서드 | 주소 | 내용 |
 |---|---|---|
-| `dummy_prices` | 1초 | 종목당 1줄 덮어쓰기 `INSERT ... ON DUPLICATE KEY UPDATE` |
-| `dummy_tickers` | 1분 | 1줄 추가 (같은 종목·같은 분은 덮어쓰기, `collected_at`은 초를 0으로) |
+| GET | `/api/dummy/state` | 종목별 실제 전일 종가(`latest_prices` → `tickers` → 일 캔들 순) + 지금 더미 가격. 생성기가 시작할 때 기준값으로 씀 |
+| POST | `/api/dummy/prices` | 더미 가격 저장. 시각과 단계는 서버가 정함. `minute: true`면 1분 이력(`dummy_tickers`)도 저장 |
+| POST | `/api/dummy/reset` | 이전 더미 데이터 삭제 (더미 가격, 거래, 차단, 차단 알림과 처리 이력) |
+| GET | `/api/dummy/prices` | 지금 더미 가격과 단계 확인 (토큰 없이, 화면에서는 안 씀) |
 
-컬럼(두 테이블 공통): `market`, `dummy_price`, `prev_closing_price`(**실제** 전일 종가 = `tickers`의 마지막 `prev_closing_price`), `change_rate`(비율, -0.215 = -21.5%), `level`(참고용), 시각(`dummy_prices.updated_at` / `dummy_tickers.collected_at`, KST).
-- 더미 가격 = 실제 전일 종가 × (1 ± 0.15~0.25).
-- 판정 때 서버는 `level` 대신 `dummy_price ÷ prev_closing_price − 1`로 단계를 다시 계산한다 (±8 주의, ±15 경고, ±20 위험).
-- `dummy_prices.updated_at`이 거래 시각과 10초 넘게 차이 나면(`DUMMY_MAX_AGE_SEC`) 오래된 값으로 보고 `dummy_tickers`에서 거래 직전 2분 안의 값을 쓴다. 둘 다 없으면 위험 단계가 아닌 것으로 보고 통과시킨다.
-- 생성기는 급등락 알림(`process_tick`)을 부르지 않는다.
-
-```sql
-SET time_zone = '+09:00';   -- NOW()가 KST가 되게 (collector·detector 연결은 이미 이렇게 설정됨)
-INSERT INTO dummy_prices (market, dummy_price, prev_closing_price, change_rate, level, updated_at)
-VALUES ('KRW-DOGE', 450.5, 575.0, -0.216522, 'DANGER', NOW())
-ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price), prev_closing_price = VALUES(prev_closing_price),
-  change_rate = VALUES(change_rate), level = VALUES(level), updated_at = VALUES(updated_at);
-```
-
-`GET /api/dummy/prices`: 지금 더미 가격 확인용 (화면에서는 안 씀).
 ```json
-[{"market": "KRW-DOGE", "dummy_price": 450.5, "prev_closing_price": 575.0, "change_pct": -21.65,
-  "level": "DANGER", "updated_at": "2026-12-11T16:20:01+09:00", "age_sec": 0, "fresh": true}]
+POST /api/dummy/prices   (X-Dummy-Token: ...)
+{"prices": [{"market": "KRW-DOGE", "dummy_price": 80.22, "prev_closing_price": 65.16}], "minute": false}
+→ {"saved": 1, "minute": false, "at": "2026-12-14T10:54:17+09:00", "levels": {"KRW-DOGE": "DANGER"}}
+```
+- 더미 가격 = 실제 전일 종가 × (1 ± 0.15~0.25).
+- 차단 판정 때 서버는 `dummy_price ÷ prev_closing_price − 1`로 단계를 계산한다 (±8 주의, ±15 경고, ±20 위험).
+- `dummy_prices.updated_at`이 거래 시각과 10초 넘게 차이 나면(`DUMMY_MAX_AGE_SEC`) `dummy_tickers`에서 거래 직전 2분 안의 값을 쓴다. 둘 다 없으면 위험 단계가 아닌 것으로 보고 통과시킨다.
+- 응답 예시 (`GET /api/dummy/prices`):
+```json
+[{"market": "KRW-DOGE", "dummy_price": 80.22, "prev_closing_price": 65.16, "change_pct": 23.11,
+  "level": "DANGER", "updated_at": "2026-12-14T10:54:17+09:00", "age_sec": 0, "fresh": true}]
 ```
 
 ## 에러

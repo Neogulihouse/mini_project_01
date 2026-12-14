@@ -2,11 +2,12 @@
 -- 우상향 가즈아!! (3조) - 가상자산 이상거래 상시감시 대시보드 DB
 -- DB  : MySQL 8.0 (Amazon RDS)
 -- 시간 : 모든 시각은 한국시간(KST) 기준으로 저장
--- 테이블 12개 : markets, tickers, daily_candles, users, trades,
+-- 테이블 13개 : markets, tickers, daily_candles, users, trades,
 --               staff, alerts, blocks, alert_history, cases,
---               dummy_prices, dummy_tickers
+--               dummy_prices, dummy_tickers, latest_prices
 -- 실제 시세(tickers)와 더미 가격(dummy_*)은 따로 저장한다.
---   대시보드·급등락 알림 = tickers(실제 빗썸) / 이상거래 차단 판정 = dummy_prices(더미)
+--   대시보드 시세 카드 = latest_prices(실제 빗썸 1초) / 급등락 알림 = tickers(실제 1분)
+--   이상거래 차단 판정 = dummy_prices(더미)
 -- =====================================================================
 
 SET time_zone = '+09:00';
@@ -216,3 +217,19 @@ CREATE TABLE IF NOT EXISTS dummy_tickers (
   UNIQUE KEY uq_dummy_tickers_market_time (market, collected_at),
   CONSTRAINT fk_dummy_tickers_market FOREIGN KEY (market) REFERENCES markets (market)
 ) COMMENT = '더미 가격 1분 이력';
+
+-- ---------------------------------------------------------------------
+-- 13. latest_prices : 실시간 현재가 (종목당 1줄, collector loop가 1초마다 덮어씀)
+--     대시보드 시세 카드가 이 값을 보여 준다. 여러 Pod(detector)가 같은 값을 보려고
+--     파일(prices/latest.json) 대신 DB에 둔다. 10초 넘게 안 바뀌면 tickers(1분)로 대신 보여 준다
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS latest_prices (
+  market              VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  trade_price         DECIMAL(20,8) NOT NULL COMMENT '현재가',
+  prev_closing_price  DECIMAL(20,8) NOT NULL COMMENT '전일 종가 (KST 0시 기준)',
+  signed_change_rate  DECIMAL(10,6) NOT NULL COMMENT '전일 종가 대비 변동률',
+  source              VARCHAR(20)   NOT NULL DEFAULT 'bithumb' COMMENT '출처',
+  updated_at          DATETIME      NOT NULL COMMENT '마지막 갱신 시각 (KST)',
+  PRIMARY KEY (market),
+  CONSTRAINT fk_latest_prices_market FOREIGN KEY (market) REFERENCES markets (market)
+) COMMENT = '실시간 현재가 (1초)';

@@ -2,7 +2,7 @@
 
 db/schema.sql을 처음부터 적용한 DB는 이미 다 있으므로 아무것도 안 한다.
 여러 Pod가 동시에 시작해도 안전하다 (IF NOT EXISTS, 이미 있는 컬럼은 건너뜀).
-여기 DDL은 db/schema.sql의 dummy_prices·dummy_tickers·trades 더미 컬럼과 같아야 한다.
+여기 DDL은 db/schema.sql의 dummy_prices·dummy_tickers·latest_prices·trades 더미 컬럼과 같아야 한다.
 """
 import logging
 
@@ -35,6 +35,16 @@ TABLES = [
       UNIQUE KEY uq_dummy_tickers_market_time (market, collected_at),
       CONSTRAINT fk_dummy_tickers_market FOREIGN KEY (market) REFERENCES markets (market)
     ) COMMENT = '더미 가격 1분 이력'""",
+    """CREATE TABLE IF NOT EXISTS latest_prices (
+  market              VARCHAR(20)   NOT NULL COMMENT '종목 코드',
+  trade_price         DECIMAL(20,8) NOT NULL COMMENT '현재가',
+  prev_closing_price  DECIMAL(20,8) NOT NULL COMMENT '전일 종가 (KST 0시 기준)',
+  signed_change_rate  DECIMAL(10,6) NOT NULL COMMENT '전일 종가 대비 변동률',
+  source              VARCHAR(20)   NOT NULL DEFAULT 'bithumb' COMMENT '출처',
+  updated_at          DATETIME      NOT NULL COMMENT '마지막 갱신 시각 (KST)',
+  PRIMARY KEY (market),
+  CONSTRAINT fk_latest_prices_market FOREIGN KEY (market) REFERENCES markets (market)
+) COMMENT = '실시간 현재가 (1초)'""",
 ]
 
 TRADE_COLUMNS = [

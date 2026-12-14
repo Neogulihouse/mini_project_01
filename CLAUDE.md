@@ -10,8 +10,8 @@
 모의 거래소는 없다. 시세는 빗썸 Public API(실제 데이터), 사용자 거래는 더미 데이터다.
 
 **실제 시세와 더미 가격은 따로 저장한다 (섞지 말 것).**
-- 실제 시세(최우선): collector → `prices/latest.json`(1초) + DB `tickers`(1분) → 대시보드·급등락·거래량 알림
-- 더미 가격: 더미 생성기가 실제 전일 종가 × (1 ± 15~25%)로 만듦 → DB `dummy_prices`(1초, 종목당 1줄) + `dummy_tickers`(1분 이력) → **이상거래 차단 판정에만** 사용. 대시보드에는 안 나오고 급등락 알림도 만들지 않는다.
+- 실제 시세(최우선): collector loop → DB `latest_prices`(1초, 종목당 1줄) + `tickers`(1분) → 대시보드·급등락·거래량 알림. 예전 `prices/latest.json` 파일은 쿠버네티스에서 Pod끼리 공유가 안 돼서 DB로 옮겼다.
+- 더미 가격: **내 PC의** 더미 생성기(`dummy/live_dummy.py`)가 실제 전일 종가 × (1 ± 15~25%)로 만들어 **서버 API로 보냄** (`POST /api/dummy/prices`, `X-Dummy-Token`) → DB `dummy_prices`(1초) + `dummy_tickers`(1분 이력) → **이상거래 차단 판정에만** 사용. PC는 DB에 직접 붙지 않는다 (RDS는 private). 대시보드에는 안 나오고 급등락 알림도 만들지 않는다.
 
 ## 확정 규칙 (임의로 바꾸지 말 것)
 | 기능 | 기준 | 주기 |
@@ -45,11 +45,14 @@
 - 종목: KRW-BTC, KRW-ETH, KRW-DOGE (환경변수 MARKETS로 변경 가능)
 
 ## 폴더
-- `collector/`: 시세 수집 + 급등락·거래량 알림. 쿠버네티스 CronJob으로 돌린다 (`tick` 1분마다, `daily` 매일 00:05).
+- `collector/`: 시세 수집 + 급등락·거래량 알림. 쿠버네티스에서는 `loop`를 Deployment 1개로 상시 실행 (1초 현재가, 1분 저장·판정, 매일 00:05 이후 daily).
 - `detector/`: FastAPI. 거래 접수(차단 판정) + 대시보드 조회 API. Deployment + HPA 대상.
 - `run_backend.py`: 로컬에서 detector + collector를 한 번에 실행
-- `prices/`: 가격 저장소 (`latest.json` = 대시보드가 보여 주는 현재가, git 제외)
-- `dummy/`: 더미 사용자(seed_users.py), 더미 거래 생성기(generate_trades.py, API만 사용), Locust 부하 테스트(locustfile.py)
+- `prices/`: 예전 가격 파일 폴더 (지금은 안 씀. 현재가는 DB `latest_prices`)
+- `terraform/`: AWS 인프라 (이 레포 = CI 레포). `scripts/infra.py`: apply·github-vars·destroy. `github/`: GitHub Actions 파일 (`.github/`로 옮겨서 사용)
+- CD 레포는 따로: `chooiie66/mini_project_01_cd` (PC에서는 옆 폴더 `mini_project_01_cd`). k8s·argocd·monitoring·`scripts/cd.py`
+- ECR 이름: dashboard / detector / collector. CI → CD 태그 커밋용 PAT 시크릿 이름: `CD_REPO_TOKEN`
+- `dummy/`: 실시간 더미 생성기(live_dummy.py, 서버 API만 사용), 더미 사용자(seed_users.py, 로컬용), Locust 부하 테스트(locustfile.py)
 - `db/`: 스키마 (팀원 담당)
 - `API/`: 팀이 받아 둔 실제 과거 데이터 CSV. **수정 금지**
 
@@ -60,17 +63,17 @@
   (화면은 API가 실패하면 조용히 예시 데이터로 바뀌므로, 상단 예시 데이터 표시가 뜨면 연결 실패)
 - 주소: `/api/summary`, `/api/markets`, `/api/alerts`(PATCH `/api/alerts/{ALT-0042}`), `/api/alerts/daily`, `/api/alerts/stages`,
   `/api/blocks/active`, `/api/blocks/history`, POST `/api/blocks/{user}/release`, `/api/cases`(PATCH `/api/cases/{CASE-012}`),
-  `/api/markets/{market}/history`, `/api/stats`, `/api/infra/status`, POST/GET `/api/trades`, `/api/dummy/prices`(더미 가격 확인용), `/health`, `/health/db`
+  `/api/markets/{market}/history`, `/api/stats`, `/api/infra/status`, POST/GET `/api/trades`, GET `/api/dummy/prices`·`/api/dummy/state`, POST `/api/dummy/prices`·`/api/dummy/reset`(토큰), `/health`, `/health/db`
 - 응답 값: 코드값 소문자(`price_up`, `caution`, `open/checking/done/false_positive`), 시각 `"...+09:00"`.
 - 모든 응답에 `X-Pod-Name` 헤더(Pod 이름).
 
 ## 실행 (Windows cmd 기준)
 **한 번에 실행 (로컬)**: 레포 폴더에서 `python run_backend.py` → detector 서버 + collector가 같이 뜬다.
 - `--collector loop`(기본, 1분마다 실시간 수집 + 하루 1번 일 캔들) / `demo`(12/5 폭락 3종목을 지금 시각으로 1분치당 1초 재생) / `none`(서버만)
-- **가격 저장소 `prices/latest.json`**: loop가 1초마다 빗썸 현재가를 쓰고, `/api/markets`가 그 값을 그대로 보여 준다 (대시보드 시세 카드 1초 갱신). 파일이 10초 넘게 오래되면 DB의 마지막 1분 시세. 급등락 알림은 1분마다 DB에 저장한 실제 값 기준, 차단 판정은 더미 가격(`dummy_prices`) 기준.
+- **현재가 `latest_prices` (DB)**: loop가 1초마다 빗썸 현재가를 쓰고, `/api/markets`가 그 값을 그대로 보여 준다 (대시보드 시세 카드 1초 갱신, `source: LIVE`). 10초 넘게 안 바뀌면 DB의 마지막 1분 시세. 급등락 알림은 1분마다 DB에 저장한 실제 값 기준, 차단 판정은 더미 가격(`dummy_prices`) 기준.
 - DB_PASSWORD가 없거나 한글이면 비밀번호를 물어본다. DB·테이블이 없으면 schema.sql·seed.sql을 자동 적용한다.
 - 화면 http://localhost:8000/ , 종료 Ctrl+C (둘 다 꺼짐)
-- 쿠버네티스에서는 쓰지 않는다 (detector = Deployment, collector = CronJob. Pod가 늘 때 수집기가 같이 늘면 중복 수집).
+- 쿠버네티스에서는 쓰지 않는다 (detector = Deployment + HPA, collector = Deployment 1개 고정. Pod가 늘 때 수집기가 같이 늘면 중복 수집).
 
 각각 따로 실행할 때:
 ```
@@ -81,7 +84,7 @@ pip install -r requirements.txt
 python main.py fetch                & rem DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
 python main.py tick                 & rem 실제 빗썸 1회 수집 + DB 저장
 python main.py daily                & rem 일 캔들 + 거래량 판정
-python main.py loop                 & rem 1초마다 현재가 → prices/latest.json, 1분마다 DB 저장·판정
+python main.py loop                 & rem 1초마다 현재가 → DB latest_prices, 1분마다 tickers 저장·판정
 python main.py load-daily-csv --csv "..\API\KRW-BTC전일종가,누적 거래대금,누적 거래량.csv" --market KRW-BTC
 python main.py replay --csv "..\API\KRW-DOGE_분별데이터.csv" --market KRW-DOGE --date 2026-12-05 --time yesterday
 python main.py replay --csv "..\API\KRW-DOGE_분별데이터.csv" --market KRW-DOGE --date 2026-12-05 --time live --speed 1

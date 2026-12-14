@@ -17,7 +17,7 @@ AI_data_engineer_workspace\
 | `07_logging.tf` | EKS 컨트롤 플레인 로그 → CloudWatch 7일 |
 | `08_eks.tf` | EKS Auto Mode, metrics-server(HPA용), 팀원 관리자 추가 |
 | `09_security.tf` | RDS 보안그룹: EKS 클러스터에서 오는 3306만 |
-| `10_ecr.tf` | ECR 3개: web(dashboard), was(detector), collector |
+| `10_ecr.tf` | ECR 3개: dashboard, detector, collector |
 | `11_rds.tf` | MySQL 8.0 Single-AZ, DB `coin_alert`, 비밀번호는 Secrets Manager |
 | `12_github_oidc.tf` | GitHub Actions가 키 없이 ECR push (이 레포 main 브랜치만) |
 | `13_outputs.tf` | 스크립트가 읽는 값 |
@@ -25,8 +25,8 @@ AI_data_engineer_workspace\
 ## CI 흐름 (`.github/workflows/ci.yml`)
 ```
 push(main) → validate(terraform·Python·이미지 헬스체크)
-           → build-and-push(OIDC → ECR, web·was·collector)
-           → update-cd(PAT로 CD 레포의 k8s/overlays/dev 태그 커밋) → Argo CD 자동 배포
+           → build-and-push(OIDC → ECR, dashboard·detector·collector)
+           → update-cd(PAT로 CD 레포 chooiie66/mini_project_01_cd의 k8s/overlays/dev 태그 커밋) → Argo CD 자동 배포
 ```
 워크플로 파일은 `github/`에 있다. GitHub는 `.github/`만 읽으므로 처음 한 번 옮긴다: `xcopy github .github\ /E /I`
 
@@ -35,7 +35,7 @@ push(main) → validate(terraform·Python·이미지 헬스체크)
 copy terraform\terraform.tfvars.example terraform\terraform.tfvars     (값 확인)
 python scripts\infra.py check          AWS 로그인·도구·OIDC provider 확인
 python scripts\infra.py apply          약 15~20분
-python scripts\infra.py github-vars    GitHub 변수 + CD_REPOSITORY_TOKEN(PAT) 등록
+python scripts\infra.py github-vars    GitHub 변수 + CD_REPO_TOKEN(PAT) 등록
 ```
 그다음은 CD 레포 `mini_project_01_cd/readme.md`.
 
@@ -48,4 +48,4 @@ gh variable set CI_ENABLED --repo Neogulihouse/mini_project_01 --body false
 ## 알아 둘 점
 - `terraform.tfvars`, `*.tfstate`는 git에 안 올린다. 이미 올라가 있던 빈 `terraform.tfvars`는 `git rm --cached terraform/terraform.tfvars` 필요.
 - GitHub OIDC provider는 AWS 계정당 1개. 이미 있으면 `create_github_oidc_provider = false`.
-- PAT(`CD_REPOSITORY_TOKEN`)는 CD 레포에 Contents 쓰기 권한만 있으면 된다 (fine-grained 토큰 권장).
+- PAT(`CD_REPO_TOKEN`)는 CD 레포(`chooiie66/mini_project_01_cd`)에 Contents 쓰기 권한만 있으면 된다 (fine-grained 토큰 권장).

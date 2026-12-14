@@ -2,10 +2,11 @@
 
 실행 방법
   python main.py fetch    DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
-  python main.py tick    현재가 1회 수집 → prices/latest.json + DB 저장 + 급등락 판정 (쿠버네티스 CronJob: 1분마다)
-  python main.py daily    일 캔들 저장 + 전날 거래량 급증 판정 (CronJob: 매일 00:05 KST)
-  python main.py loop     로컬 실행용. 1초마다 현재가 → prices/latest.json (대시보드가 이 값을 보여 줌),
-                          1분마다 그 값을 DB에 저장하고 급등락 판정, daily는 하루 1번
+  python main.py tick    현재가 1회 수집 → latest_prices + 1분 시세(tickers) 저장 + 급등락 판정
+  python main.py daily    일 캔들 저장 + 전날 거래량 급증 판정 (loop가 매일 00:05 이후 1번 자동 실행)
+  python main.py loop     로컬·쿠버네티스 공통 (쿠버네티스: collector Deployment 1개).
+                          1초마다 현재가 → DB latest_prices (대시보드 시세 카드가 이 값을 보여 줌),
+                          1분마다 그 값을 tickers에 저장하고 급등락 판정, daily는 하루 1번
   python main.py replay --csv <분별 CSV> --market KRW-DOGE --date 2026-12-05 [--time yesterday|end-now|live --speed 1]
                           실제 과거 1분 데이터(레포 API/ 폴더 CSV)를 재생해 알림을 만든다 (시연용)
   python main.py load-daily-csv --csv <하루 단위 CSV> --market KRW-BTC
@@ -203,7 +204,7 @@ def run_daily():
 # ─────────────────────────────
 # 로컬 테스트용 반복 실행
 # ─────────────────────────────
-PRICE_INTERVAL = float(os.environ.get("PRICE_INTERVAL_SEC", "1"))  # 현재가를 받아 파일에 쓰는 간격
+PRICE_INTERVAL = float(os.environ.get("PRICE_INTERVAL_SEC", "1"))  # 현재가를 받아 latest_prices에 쓰는 간격
 
 
 def loop_step(state):
@@ -218,7 +219,7 @@ def loop_step(state):
             log.exception("daily 실패")
             state["last_daily"] = today  # 실패해도 그날은 1초마다 다시 시도하지 않음 (재시작하면 다시 함)
 
-    # 1) 현재가 → prices/latest.json (대시보드가 1초마다 읽음)
+    # 1) 현재가 → DB latest_prices (대시보드가 1초마다 읽음)
     try:
         tickers = bithumb.get_tickers(MARKETS)
     except Exception as e:
@@ -229,8 +230,12 @@ def loop_step(state):
     if state["fail_streak"]:
         log.info("현재가 조회 복구 (%d회 실패 후)", state["fail_streak"])
         state["fail_streak"] = 0
-    if not prices.write_latest(tickers, "bithumb"):
-        log.warning("prices/latest.json 쓰기 실패 (다른 프로그램이 파일을 잡고 있음). 다음에 다시 씀")
+    if prices.write_latest(tickers, "bithumb"):
+        state["write_fail"] = 0
+    else:
+        state["write_fail"] = state.get("write_fail", 0) + 1
+        if state["write_fail"] in (1, 10) or state["write_fail"] % 60 == 0:  # 로그 도배 방지
+            log.warning("latest_prices 쓰기 실패 (%d회 연속, DB 연결 확인). 다음 초에 다시 씀", state["write_fail"])
 
     # 2) 분이 바뀌면 그 값을 1분 시세로 DB 저장 + 급등락 판정
     minute = now_kst_minute()
@@ -246,7 +251,7 @@ def loop_step(state):
 
 def run_loop():
     state = {"last_daily": None, "last_minute": None, "fail_streak": 0}
-    log.info("loop 시작: %.0f초마다 현재가 → %s, 1분마다 DB 저장", PRICE_INTERVAL, prices.PRICES_FILE)
+    log.info("loop 시작: %.0f초마다 현재가 → latest_prices, 1분마다 tickers 저장·판정", PRICE_INTERVAL)
     while True:
         started = time.time()
         loop_step(state)

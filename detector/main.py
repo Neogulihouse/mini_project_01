@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 import blocking
 import dashboard
+import dummy_api
 import migrate
 from db import get_connection, get_db
 
@@ -163,32 +164,11 @@ def market_tickers(market: str, minutes: int = Query(60, ge=1, le=1440), conn=De
 
 
 # ─────────────────────────────
-# 더미 가격 (차단 판정용, 대시보드에는 안 나옴. 확인·디버깅용)
-# ─────────────────────────────
-@app.get("/api/dummy/prices")
-def dummy_prices(conn=Depends(get_db)):
-    """종목별 지금 더미 가격과 판정 단계. fresh=false면 오래된 값이라 판정에 안 쓴다."""
-    now = now_kst()
-    out = []
-    with conn.cursor() as cur:
-        cur.execute("SELECT market, dummy_price, prev_closing_price, updated_at FROM dummy_prices ORDER BY market")
-        for r in cur.fetchall():
-            rate = Decimal(r["dummy_price"]) / Decimal(r["prev_closing_price"]) - 1
-            age = (now - r["updated_at"]).total_seconds()
-            out.append({
-                "market": r["market"], "dummy_price": float(r["dummy_price"]),
-                "prev_closing_price": float(r["prev_closing_price"]),
-                "change_pct": round(float(rate) * 100, 2), "level": blocking.level_of(rate),
-                "updated_at": dashboard.iso(r["updated_at"]), "age_sec": int(age),
-                "fresh": abs(age) <= blocking.DUMMY_MAX_AGE.total_seconds(),
-            })
-    return out
-
-
-# ─────────────────────────────
 # 대시보드 API + 화면
 # ─────────────────────────────
 app.include_router(dashboard.router)
+# 더미 가격 API (PC의 dummy/live_dummy.py가 사용): detector/dummy_api.py
+app.include_router(dummy_api.router)
 
 # 반드시 맨 마지막: 위 API에 걸리지 않은 주소만 dashboard/ 파일로 응답한다
 if DASHBOARD_DIR.is_dir():

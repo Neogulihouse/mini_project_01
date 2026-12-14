@@ -7,7 +7,7 @@
   python scripts/infra.py apply         terraform init → plan → apply (+ kubeconfig 연결)
   python scripts/infra.py output        주요 출력값 보기
   python scripts/infra.py github-vars   GitHub Actions 변수·Secret 등록
-                                        (AWS_REGION, AWS_ROLE_ARN, ECR_*, CD_REPOSITORY, CI_ENABLED + CD_REPOSITORY_TOKEN)
+                                        (AWS_REGION, AWS_ROLE_ARN, ECR_*, CD_REPOSITORY, CI_ENABLED + Secret CD_REPO_TOKEN)
   python scripts/infra.py destroy       쿠버네티스 쪽(ALB 등) 먼저 정리 → terraform destroy
 
 ⚠ 12/16 24:00 전에 반드시 destroy. ALB는 쿠버네티스가 만든 것이라 terraform이 모르므로,
@@ -161,8 +161,8 @@ def cmd_github_vars(args) -> None:
     values = {
         "AWS_REGION": out["aws_region"],
         "AWS_ROLE_ARN": role,
-        "ECR_WEB_REPOSITORY": names["web"],
-        "ECR_WAS_REPOSITORY": names["was"],
+        "ECR_DASHBOARD_REPOSITORY": names["dashboard"],
+        "ECR_DETECTOR_REPOSITORY": names["detector"],
         "ECR_COLLECTOR_REPOSITORY": names["collector"],
         # CI가 이미지 태그를 커밋할 CD 레포 (Argo CD가 보는 레포)
         "CD_REPOSITORY": args.cd_repo,
@@ -175,13 +175,13 @@ def cmd_github_vars(args) -> None:
         run(["gh", "variable", "set", key, "--repo", repo, "--body", value])
         log(f"{repo}  {key} = {value}")
     # CD 레포 쓰기용 PAT → CI 레포의 Secret (화면에 안 보이게 입력받음)
-    token = os.environ.get("CD_REPOSITORY_TOKEN") or getpass.getpass(
+    token = os.environ.get("CD_REPO_TOKEN") or getpass.getpass(
         f"{args.cd_repo}에 쓰기 권한이 있는 GitHub PAT (입력해도 안 보여요, 건너뛰려면 Enter): ")
     if token:
-        run(["gh", "secret", "set", "CD_REPOSITORY_TOKEN", "--repo", repo], input_text=token)
-        log(f"{repo}  Secret CD_REPOSITORY_TOKEN 등록")
+        run(["gh", "secret", "set", "CD_REPO_TOKEN", "--repo", repo], input_text=token)
+        log(f"{repo}  Secret CD_REPO_TOKEN 등록")
     else:
-        log("CD_REPOSITORY_TOKEN을 건너뛰었어요. 나중에: gh secret set CD_REPOSITORY_TOKEN --repo " + repo)
+        log("CD_REPO_TOKEN을 건너뛰었어요. 나중에: gh secret set CD_REPO_TOKEN --repo " + repo)
     log("등록 완료. 인프라를 지운 뒤에는 CI_ENABLED를 false로 바꾸세요: "
         f"gh variable set CI_ENABLED --repo {repo} --body false")
 
@@ -245,7 +245,7 @@ def main() -> None:
     sub.add_parser("output").set_defaults(func=cmd_output)
     p = sub.add_parser("github-vars")
     p.add_argument("--repo", help="CI 레포 OWNER/REPO (비우면 지금 폴더의 저장소)")
-    p.add_argument("--cd-repo", default="Neogulihouse/mini_project_01_cd", help="CD 레포 OWNER/REPO")
+    p.add_argument("--cd-repo", default="chooiie66/mini_project_01_cd", help="CD 레포 OWNER/REPO")
     p.set_defaults(func=cmd_github_vars)
     p = sub.add_parser("destroy")
     p.add_argument("--yes", action="store_true", help="확인 질문 없이 진행")

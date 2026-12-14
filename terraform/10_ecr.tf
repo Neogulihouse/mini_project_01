@@ -1,6 +1,6 @@
 # ───────────────────────────
-# ECR 저장소 3개: web(dashboard), was(detector), collector
-# 이름: ai-cp2-07-eks-auto-dev-ct/web 처럼 클러스터 이름 아래에 둔다
+# ECR 저장소 3개: dashboard, detector, collector
+# 이름: ai-cp2-07-eks-auto-dev-ct/dashboard 처럼 클러스터 이름 아래에 둔다
 # ───────────────────────────
 resource "aws_ecr_repository" "app" {
   for_each = local.ecr_apps

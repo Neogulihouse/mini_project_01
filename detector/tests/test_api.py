@@ -20,6 +20,13 @@ from main import app, now_kst  # noqa: E402
 client = TestClient(app)
 
 
+def setUpModule():
+    """서버 시작 때 하는 것과 같이 더미·실시간 시세 테이블을 맞춘다 (예전 DB여도 테스트가 돌게)."""
+    conn = db.get_connection()
+    migrate.ensure_dummy_schema(conn)
+    conn.close()
+
+
 DUMMY_RATES = {"KRW-DOGE": -0.215, "KRW-BTC": -0.165}   # 위험 / 경고
 
 
@@ -156,6 +163,35 @@ class TradeBlockTest(unittest.TestCase):
         self.assertEqual(d["KRW-BTC"]["level"], "WARNING")
         self.assertTrue(d["KRW-DOGE"]["fresh"])
 
+    def test_dummy_api_write(self):
+        """PC 더미 생성기가 쓰는 API: 토큰 확인, 저장(단계는 서버가 계산), state, reset."""
+        os.environ["DUMMY_TOKEN"] = "test-token"
+        try:
+            body = {"prices": [{"market": "KRW-DOGE", "dummy_price": 780, "prev_closing_price": 1000}], "minute": True}
+            self.assertEqual(client.post("/api/dummy/prices", json=body).status_code, 401)
+            self.assertEqual(client.post("/api/dummy/prices", json=body,
+                                         headers={"X-Dummy-Token": "wrong"}).status_code, 401)
+            r = client.post("/api/dummy/prices", json=body, headers={"X-Dummy-Token": "test-token"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["levels"]["KRW-DOGE"], "DANGER")
+            d = {x["market"]: x for x in client.get("/api/dummy/prices").json()}
+            self.assertEqual(d["KRW-DOGE"]["change_pct"], -22.0)
+            self.assertTrue(d["KRW-DOGE"]["fresh"])
+            st = {x["market"]: x for x in client.get("/api/dummy/state").json()}
+            self.assertEqual(st["KRW-DOGE"]["dummy_price"], 780.0)
+            self.assertIsNotNone(st["KRW-BTC"]["prev_closing_price"])
+            # 없는 종목은 400
+            bad = {"prices": [{"market": "KRW-XXX", "dummy_price": 1, "prev_closing_price": 1}]}
+            self.assertEqual(client.post("/api/dummy/prices", json=bad,
+                                         headers={"X-Dummy-Token": "test-token"}).status_code, 400)
+            r = client.post("/api/dummy/reset", json={}, headers={"X-Dummy-Token": "test-token"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertIn("거래", r.json()["deleted"])
+            self.assertEqual(client.get("/api/dummy/prices").json(), [])
+        finally:
+            os.environ.pop("DUMMY_TOKEN", None)
+            set_dummies()
+
     def test_unknown(self):
         r = client.post("/api/trades", json={"user_id": 9999, "market": "KRW-BTC",
                                              "ask_bid": "BID", "trade_amount": 1})
@@ -182,6 +218,36 @@ class AlertPatchTest(unittest.TestCase):
         client.patch(f"/api/alerts/{a['alert_id']}", json={"status": "open", "memo": ""})
         self.assertEqual(client.patch("/api/alerts/ALT-999999", json={"status": "done"}).status_code, 404)
         self.assertEqual(client.patch(f"/api/alerts/{a['alert_id']}", json={"status": "closed"}).status_code, 422)
+
+
+class LatestPriceTest(unittest.TestCase):
+    """대시보드 시세 카드: collector loop가 1초마다 쓰는 latest_prices를 /api/markets가 보여 준다."""
+
+    def test_latest_prices(self):
+        conn = db.get_connection()
+        migrate.ensure_dummy_schema(conn)
+        with conn.cursor() as cur:
+            cur.execute("SET time_zone = '+09:00'")
+            cur.execute("""INSERT INTO latest_prices (market, trade_price, prev_closing_price, signed_change_rate,
+                                                      source, updated_at)
+                           VALUES ('KRW-BTC', 123456789, 100000000, 0.234568, 'test', %s)
+                           ON DUPLICATE KEY UPDATE trade_price = VALUES(trade_price),
+                             prev_closing_price = VALUES(prev_closing_price),
+                             signed_change_rate = VALUES(signed_change_rate), updated_at = VALUES(updated_at)""",
+                        (now_kst(),))
+        conn.commit()
+        m = {x["market"]: x for x in client.get("/api/markets").json()}
+        self.assertEqual(m["KRW-BTC"]["source"], "LIVE")
+        self.assertEqual(m["KRW-BTC"]["trade_price"], 123456789.0)
+        self.assertEqual(m["KRW-BTC"]["stage"], "danger")
+        # 10초 넘게 안 바뀌면 1분 시세(tickers)로 돌아간다
+        with conn.cursor() as cur:
+            cur.execute("UPDATE latest_prices SET updated_at = %s WHERE market = 'KRW-BTC'",
+                        (now_kst() - timedelta(minutes=1),))
+        conn.commit()
+        conn.close()
+        m = {x["market"]: x for x in client.get("/api/markets").json()}
+        self.assertNotEqual(m["KRW-BTC"]["source"], "LIVE")
 
 
 class DashboardShapeTest(unittest.TestCase):
