@@ -21,6 +21,7 @@
 | 2026-12-14 | [2026-12-14-ci-oidc-role.md](2026-12-14-ci-oidc-role.md) | CI OIDC 역할 인증 실패 수정 (01 역할, seokjin 허용, 숫자 ID sub) |
 | 2026-12-14 | [2026-12-14-infra-hpa-live.md](2026-12-14-infra-hpa-live.md) | 인프라 화면 HPA·파드를 쿠버네티스 실제 값으로, 부하 중 예시 데이터로 안 바뀌게 |
 | 2026-12-14 | [2026-12-14-topbar-greeting.md](2026-12-14-topbar-greeting.md) | 상단 바 인사말·프로필 원 삭제 |
+| 2026-12-15 | [2026-12-15-db-connection-pool.md](2026-12-15-db-connection-pool.md) | detector DB 연결 재사용으로 CPU 절감 (요청당 12ms → 0.25ms) |
 
 ## 템플릿
 
