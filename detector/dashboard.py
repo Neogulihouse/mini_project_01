@@ -223,8 +223,8 @@ def alerts_daily(days: int = Query(7, ge=1, le=90), conn=Depends(get_db)):
 def alerts_stages(days: int = Query(7, ge=1, le=90), conn=Depends(get_db)):
     """단계별 알림 분포 {caution, warning, danger, volume} (최근 N일, 오늘 포함).
 
-    caution·warning·danger는 시세 급등락 알림만 센다 (화면 라벨이 ±8/15/20%라서).
-    volume은 거래량 급증 알림 수. 대량 거래 차단 알림은 넣지 않는다.
+    알림 목록·통계(/api/stats daily)와 같은 기준: 거래량 급증은 volume,
+    나머지(급등락·차단)는 알림의 단계(level)대로 센다. 차단 알림은 BLOCK_ALERT_LEVEL(현재 danger)에 들어간다.
     """
     since = day_start(now_kst()) - timedelta(days=days - 1)
     with conn.cursor() as cur:
@@ -233,10 +233,9 @@ def alerts_stages(days: int = Query(7, ge=1, le=90), conn=Depends(get_db)):
         rows = cur.fetchall()
     out = {"caution": 0, "warning": 0, "danger": 0, "volume": 0}
     for r in rows:
-        if r["alert_type"] in ("PRICE_UP", "PRICE_DOWN") and r["level"].lower() in out:
-            out[r["level"].lower()] += r["n"]
-        elif r["alert_type"] == "VOLUME":
-            out["volume"] += r["n"]
+        key = "volume" if r["alert_type"] == "VOLUME" else r["level"].lower()
+        if key in out:
+            out[key] += r["n"]
     return out
 
 

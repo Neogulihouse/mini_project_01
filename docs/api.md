@@ -140,7 +140,7 @@
 ```
 
 ## GET /api/alerts/stages
-최근 `days`(기본 7)일. `caution`·`warning`·`danger`는 **시세 급등락 알림만**(도넛 라벨이 ±8/15/20%), `volume`은 거래량 급증. 차단 알림은 넣지 않는다.
+최근 `days`(기본 7)일. `volume`은 거래량 급증, 나머지(급등락·차단)는 알림 단계대로 센다 (`/api/stats`의 `daily`와 같은 기준). 차단 알림은 현재 `danger`(BLOCK_ALERT_LEVEL)로 들어간다.
 ```json
 {"caution": 3, "warning": 3, "danger": 1, "volume": 0}
 ```
