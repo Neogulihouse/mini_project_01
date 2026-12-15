@@ -83,7 +83,8 @@ def _hpa(ns, name):
             cpu = r.get("current", {}).get("averageUtilization") or 0
     return {
         "current": st.get("currentReplicas", 0),
-        "desired": st.get("desiredReplicas", st.get("currentReplicas", 0)),
+        # HPA가 막 생겨 아직 계산 전이면 desiredReplicas가 0 → "줄이는 중"으로 보이지 않게 current로
+        "desired": st.get("desiredReplicas") or st.get("currentReplicas", 0),
         "min": spec.get("minReplicas", 1),
         "max": spec.get("maxReplicas", 1),
         "cpu_pct": cpu,
