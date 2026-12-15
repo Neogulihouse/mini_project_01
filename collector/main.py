@@ -1,12 +1,15 @@
-"""collector: 빗썸 시세를 수집하고 급등락·거래량 급증 알림을 만든다.
+"""collector: 빗썸 시세를 수집하고 거래량 급증 알림을 만든다.
+
+급등락 알림(주의·경고·위험)은 더미 가격으로 detector가 만든다 (detector/price_alerts.py).
+실제 시세(loop·tick)는 대시보드 시세 카드·종목 시세용으로 저장만 한다 (REAL_PRICE_ALERTS=1이면 알림도 만듦).
 
 실행 방법
   python main.py fetch    DB 없이 빗썸 호출 결과만 출력 (연결 확인용)
-  python main.py tick    현재가 1회 수집 → latest_prices + 1분 시세(tickers) 저장 + 급등락 판정
+  python main.py tick    현재가 1회 수집 → latest_prices + 1분 시세(tickers) 저장
   python main.py daily    일 캔들 저장 + 전날 거래량 급증 판정 (loop가 매일 00:05 이후 1번 자동 실행)
   python main.py loop     로컬·쿠버네티스 공통 (쿠버네티스: collector Deployment 1개).
                           1초마다 현재가 → DB latest_prices (대시보드 시세 카드가 이 값을 보여 줌),
-                          1분마다 그 값을 tickers에 저장하고 급등락 판정, daily는 하루 1번
+                          1분마다 그 값을 tickers에 저장, daily는 하루 1번
   python main.py replay --csv <분별 CSV> --market KRW-DOGE --date 2026-12-05 [--time yesterday|end-now|live --speed 1]
                           실제 과거 1분 데이터(레포 API/ 폴더 CSV)를 재생해 알림을 만든다 (시연용)
   python main.py load-daily-csv --csv <하루 단위 CSV> --market KRW-BTC
@@ -28,6 +31,9 @@ KST = timezone(timedelta(hours=9))
 MARKETS = os.environ.get("MARKETS", "KRW-BTC,KRW-ETH,KRW-DOGE").split(",")
 SUSTAIN_WINDOW = timedelta(minutes=2)  # 직전 수집이 이보다 오래됐으면 지속으로 보지 않는다
 SLA = timedelta(minutes=int(os.environ.get("SLA_MINUTES", "30")))  # 알림 처리 기한 (due_at)
+# 급등락 알림은 더미 가격(detector/price_alerts.py)으로 만든다. 실제 시세(loop·tick)는 저장만 하고 알림을 만들지 않는다.
+# 실제 시세로도 알림을 만들려면 REAL_PRICE_ALERTS=1. replay(과거 CSV 재생, 시연용)는 항상 알림을 만든다.
+REAL_PRICE_ALERTS = os.environ.get("REAL_PRICE_ALERTS", "0") == "1"
 
 log = logging.getLogger("collector")
 
@@ -65,7 +71,7 @@ def insert_alert_once_per_day(cur, market, alert_type, level, measured_value, de
 # ─────────────────────────────
 # 1분 시세 + 급등락 판정
 # ─────────────────────────────
-def process_tick(cur, market, trade_price, prev_closing_price, rate, at, source):
+def process_tick(cur, market, trade_price, prev_closing_price, rate, at, source, alert=True):
     level = rules.price_level(rate)
 
     cur.execute(
@@ -88,7 +94,7 @@ def process_tick(cur, market, trade_price, prev_closing_price, rate, at, source)
         (market, trade_price, prev_closing_price, rate, level, at, source),
     )
 
-    if prev and at - prev["collected_at"] <= SUSTAIN_WINDOW and rules.is_sustained(
+    if alert and prev and at - prev["collected_at"] <= SUSTAIN_WINDOW and rules.is_sustained(
         level, rate, prev["level"], prev["signed_change_rate"]
     ):
         insert_alert_once_per_day(
@@ -118,14 +124,14 @@ def run_fetch():
 
 
 def save_ticks(tickers, at):
-    """현재가 목록을 1분 시세로 DB에 저장하고 급등락을 판정한다."""
+    """현재가 목록을 1분 시세로 DB에 저장한다 (급등락 판정은 REAL_PRICE_ALERTS=1일 때만)."""
     conn = db.get_connection()
     try:
         with conn.cursor() as cur:
             for t in tickers:
                 process_tick(
                     cur, t["market"], t["trade_price"], t["prev_closing_price"],
-                    t["signed_change_rate"], at, "API",
+                    t["signed_change_rate"], at, "API", alert=REAL_PRICE_ALERTS,
                 )
         conn.commit()
     finally:

@@ -15,7 +15,7 @@
 - **새 알림·팝업은 몇 초마다 다시 불러서(polling) 확인한다.** 서버가 먼저 알려 주는 기능(웹소켓)은 없다.
 - **로그인이 없다.** 상태 변경·메모·사건 처리를 한 사람은 요청에 `assignee`가 없으면 `진성현`(화면 코드의 `ME`, 환경변수 `DEFAULT_ASSIGNEE`)으로 기록된다.
 - **차단 규칙**: 더미 가격이 위험 단계(±20%)인 종목에서만 당일 누적 1% 이상이면 10분 차단. 종목 단계 = 더미 가격(`dummy_prices`)의 전일 종가 대비 변동률로 서버가 계산. 위험 단계가 아니거나 더미 가격이 없으면(10초 넘게 갱신 안 됨) 1%를 넘어도 통과. 아래 "더미 가격 저장소" 참고.
-- **실제 시세와 더미 가격은 따로다.** 대시보드 시세·급등락 알림 = 실제 빗썸(`latest_prices` 1초, `tickers` 1분), 차단 판정 = 더미(`dummy_prices`). 더미 가격은 화면에 안 나온다.
+- **실제 시세와 더미 가격은 따로다.** 대시보드 시세 카드·종목 시세 = 실제 빗썸(`latest_prices` 1초, `tickers` 1분). 급등락 알림(주의·경고·위험) = 더미 1분 이력(`dummy_tickers`), 차단 판정 = 더미(`dummy_prices`). 더미 가격은 시세 카드에 안 나온다. 알림 상세의 `prev_close`·`price`는 더미 급등락 알림이면 그 1분의 더미 가격이다.
 - **아직 안 정한 것**: 차단 알림 단계(임시 `danger`).
 
 ### 값 형식
@@ -261,8 +261,8 @@ PC의 `dummy/live_dummy.py`는 DB에 직접 붙지 않고 이 API로 보낸다 (
 | 메서드 | 주소 | 내용 |
 |---|---|---|
 | GET | `/api/dummy/state` | 종목별 실제 전일 종가(`latest_prices` → `tickers` → 일 캔들 순) + 지금 더미 가격. 생성기가 시작할 때 기준값으로 씀 |
-| POST | `/api/dummy/prices` | 더미 가격 저장. 시각과 단계는 서버가 정함. `minute: true`면 1분 이력(`dummy_tickers`)도 저장 |
-| POST | `/api/dummy/reset` | 이전 더미 데이터 삭제 (더미 가격, 거래, 차단, 차단 알림과 처리 이력) |
+| POST | `/api/dummy/prices` | 더미 가격 저장. 시각과 단계는 서버가 정함. `minute: true`면 1분 이력(`dummy_tickers`)도 저장하고 급등락 알림을 판정 (응답 `alerts_created`) |
+| POST | `/api/dummy/reset` | 이전 더미 데이터 삭제 (더미 가격, 거래, 차단, 차단 알림·더미 급등락 알림과 처리 이력) |
 | GET | `/api/dummy/prices` | 지금 더미 가격과 단계 확인 (토큰 없이, 화면에서는 안 씀) |
 
 ```json
@@ -270,7 +270,8 @@ POST /api/dummy/prices   (X-Dummy-Token: ...)
 {"prices": [{"market": "KRW-DOGE", "dummy_price": 80.22, "prev_closing_price": 65.16}], "minute": false}
 → {"saved": 1, "minute": false, "at": "2026-12-14T10:54:17+09:00", "levels": {"KRW-DOGE": "DANGER"}}
 ```
-- 더미 가격 = 실제 전일 종가 × (1 ± 0.15~0.25).
+- 더미 가격 = 실제 전일 종가 × (1 ± 0.08~0.25). 생성기는 주의(9~14%)·경고(16~19%)·위험(21~24.5%) 구간을 번갈아 오간다.
+- 급등락 알림: `minute: true`로 저장할 때 서버가 판정한다. 같은 종목의 직전 1분 이력(2분 이내)이 같은 단계·같은 방향이면 알림, 같은 날·종목·유형·단계는 1번만. 알림 `detected_at` = 그 1분 이력 시각.
 - 차단 판정 때 서버는 `dummy_price ÷ prev_closing_price − 1`로 단계를 계산한다 (±8 주의, ±15 경고, ±20 위험).
 - `dummy_prices.updated_at`이 거래 시각과 10초 넘게 차이 나면(`DUMMY_MAX_AGE_SEC`) `dummy_tickers`에서 거래 직전 2분 안의 값을 쓴다. 둘 다 없으면 위험 단계가 아닌 것으로 보고 통과시킨다.
 - 응답 예시 (`GET /api/dummy/prices`):

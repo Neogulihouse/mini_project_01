@@ -4,13 +4,15 @@ DB에 직접 접속하지 않는다. RDS는 private이라 PC에서 못 붙으므
   PC(live_dummy) → ALB(또는 localhost:8000) → detector → RDS
 
 실제 시세와 더미 가격은 따로 저장한다 (섞지 않는다).
-  실제 시세  : 서버의 collector가 latest_prices(1초)·tickers(1분)에 씀 → 대시보드·급등락 알림
-  더미 가격  : 이 생성기가 POST /api/dummy/prices로 보냄 → dummy_prices·dummy_tickers → 이상거래 차단 판정에만 사용
+  실제 시세  : 서버의 collector가 latest_prices(1초)·tickers(1분)에 씀 → 대시보드 시세 카드·종목 시세
+  더미 가격  : 이 생성기가 POST /api/dummy/prices로 보냄 → dummy_prices·dummy_tickers
+               → 급등락 알림(주의·경고·위험)과 이상거래 차단 판정
 
-  [시세 엔진]  더미 가격 = 실제 전일 종가(GET /api/dummy/state) x (1 ± 15~25%)
-               종목마다 변화율이 위험(20% 이상) ↔ 경고(15~20%)를 번갈아 오간다
+  [시세 엔진]  더미 가격 = 실제 전일 종가(GET /api/dummy/state) x (1 ± 8~25%)
+               종목마다 변화율이 주의(9~14%) / 경고(16~19%) / 위험(21~24.5%) 구간을 번갈아 오간다
                - 1초마다: POST /api/dummy/prices (서버가 dummy_prices에 덮어씀, 차단 판정이 이 값을 읽음)
                - 1분마다: 같은 요청에 minute=true → dummy_tickers에도 1줄 (이력)
+                          서버가 이 1분 이력으로 급등락 알림을 만든다 (같은 단계 2회 연속, 하루 1번)
                - 30초마다 실제 전일 종가를 다시 읽는다 (KST 0시에 바뀜)
   [거래 엔진]  POST /api/trades로 거래를 계속 보낸다 (가격은 안 보냄, 서버가 dummy_prices를 읽음)
                - 일반 사용자: 7일 평균 일 거래대금의 0.0001%~0.01% 소액 (초당 --rate 건)
@@ -34,8 +36,8 @@ DB에 직접 접속하지 않는다. RDS는 private이라 PC에서 못 붙으므
       --quiet (거래 1건씩 찍는 로그를 끄고 큰손·차단·1분 요약만 보기)
 
 시작할 때 이전에 만든 더미 데이터를 모두 지우고 새로 시작한다 (POST /api/dummy/reset, --keep이면 안 지움).
-  지우는 것: dummy_prices, dummy_tickers, trades(거래), blocks(차단), 차단 알림(BLOCK)과 그 처리 이력
-  남기는 것: 실제 시세, 급등락·거래량 알림, 일 캔들, 사용자(users), 담당자
+  지우는 것: dummy_prices, dummy_tickers, trades(거래), blocks(차단), 차단 알림(BLOCK)·더미 급등락 알림과 그 처리 이력
+  남기는 것: 실제 시세, 거래량 알림, replay로 만든 알림, 일 캔들, 사용자(users), 담당자
 """
 import argparse
 import logging
@@ -51,7 +53,9 @@ import requests
 
 LEVEL_KO = {"NORMAL": "정상", "CAUTION": "주의", "WARNING": "경고", "DANGER": "위험"}
 MAX_RATE = 0.25                     # 더미 가격 변화율 상한 (±25%)
-PEAK_RANGE = (0.155, 0.245)         # 위험·경고 구간 목표 크기
+MIN_RATE = 0.08                     # 더미 가격 변화율 하한 (±8%, 주의 기준)
+# 단계별 목표 구간 (기준 경계 8·15·20% 바로 근처는 피해서 단계가 들쭉날쭉하지 않게)
+BANDS = {"CAUTION": (0.09, 0.14), "WARNING": (0.16, 0.19), "DANGER": (0.21, 0.245)}
 NORMAL_RATIO = (0.000001, 0.0001)   # 일반 사용자 거래: 7일 평균의 0.0001% ~ 0.01%
 # 단계 기준 (서버 collector/rules.py, detector/blocking.py와 같은 값). 로그 표시용이고 판정은 서버가 한다
 LEVELS = [(0.20, "DANGER"), (0.15, "WARNING"), (0.08, "CAUTION")]
@@ -70,12 +74,10 @@ def smoothstep(x):
     return x * x * (3 - 2 * x)
 
 
-def pick_peak(rng):
-    """15.5~24.5% 중에서 고르되, 위험 기준(20%) 바로 근처는 피한다 (단계가 들쭉날쭉해지는 것 방지)."""
-    p = rng.uniform(*PEAK_RANGE)
-    if abs(p - 0.20) < 0.006:
-        p = 0.19 if rng.random() < 0.5 else 0.21
-    return p
+def pick_peak(rng, exclude=None):
+    """주의·경고·위험 구간 중 하나(exclude 단계 제외)를 골라 그 안의 변화율 크기를 돌려준다."""
+    band = rng.choice([b for b in BANDS if b != exclude])
+    return rng.uniform(*BANDS[band])
 
 
 def round_price(p):
@@ -99,7 +101,7 @@ def say(msg):
 # 시세 엔진
 # ─────────────────────────────
 class PriceEngine:
-    """한 종목의 더미 변화율을 1초 단위로 만든다. 위험(≥20%) ↔ 경고(15~20%)를 번갈아 오가며 ±15~25% 안에 머문다.
+    """한 종목의 더미 변화율을 1초 단위로 만든다. 주의·경고·위험 구간을 번갈아 오가며 ±8~25% 안에 머문다.
 
     변화율은 '실제 전일 종가' 대비다. 더미 가격 = prev x (1 + 변화율).
     """
@@ -108,19 +110,17 @@ class PriceEngine:
         self.market, self.prev, self.rng, self.args = market, prev, rng, args
         self.wiggle = 0.0
         self.elapsed, self.total = 0.0, 1.0
-        if 0.15 <= abs(rate) <= MAX_RATE:     # 이어서 시작 (직전에 쓰던 더미 가격)
+        if MIN_RATE <= abs(rate) <= MAX_RATE:  # 이어서 시작 (직전에 쓰던 더미 가격)
             self.base = rate
-        else:                                 # 처음이면 범위 안의 임의 지점에서 바로 시작 (20% 경계 바로 근처는 피함)
+        else:                                 # 처음이면 임의 구간 안에서 바로 시작
             self.base = rng.choice([-1, 1]) * pick_peak(rng)
         self.start = self.target = self.base
         self.phase = "hold"
         self.timer = rng.uniform(20, 90)
 
     def _band_peak(self, sign, current_abs):
-        """지금이 위험대(≥20%)면 경고대(16~19%)로, 아니면 위험대(21~24.5%)로."""
-        if current_abs >= 0.20:
-            return sign * self.rng.uniform(0.16, 0.19)
-        return sign * self.rng.uniform(0.21, PEAK_RANGE[1])
+        """지금 단계가 아닌 다른 구간(주의·경고·위험 중)으로 간다."""
+        return sign * pick_peak(self.rng, exclude=price_level(current_abs))
 
     def _next_target(self):
         sign = 1 if self.base >= 0 else -1
@@ -151,7 +151,7 @@ class PriceEngine:
         self.wiggle = 0.97 * self.wiggle + self.rng.gauss(0, 0.00025)
         rate = self.base + self.wiggle
         sign = 1 if rate >= 0 else -1
-        rate = sign * max(0.15, min(MAX_RATE, abs(rate)))    # 항상 ±15~25% 안
+        rate = sign * max(MIN_RATE, min(MAX_RATE, abs(rate)))    # 항상 ±8~25% 안
         price = round_price(self.prev * (1 + rate))
         return price, round(price / self.prev - 1, 6)
 

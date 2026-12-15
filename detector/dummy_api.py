@@ -5,7 +5,10 @@ RDS는 private이라 PC에서 직접 접속할 수 없다 → PC → ALB → det
   GET  /api/dummy/prices   지금 더미 가격과 판정 단계 (확인용, 토큰 없이)
   GET  /api/dummy/state    종목별 실제 전일 종가 + 지금 더미 가격 (생성기가 시작할 때 기준값으로 씀)
   POST /api/dummy/prices   더미 가격 저장 (1초마다). minute=true면 1분 이력(dummy_tickers)에도 저장
-  POST /api/dummy/reset    이전 더미 데이터(더미 가격·거래·차단·차단 알림) 삭제
+  POST /api/dummy/reset    이전 더미 데이터(더미 가격·거래·차단·차단 알림·더미 급등락 알림) 삭제
+
+급등락 알림(주의·경고·위험)도 더미 가격으로 만든다: minute=true로 저장할 때 price_alerts.check_minute.
+대시보드 시세 카드·종목 시세는 실제 빗썸 시세 그대로다.
 
 쓰기(POST)는 X-Dummy-Token 헤더가 환경변수 DUMMY_TOKEN과 같아야 한다.
 DUMMY_TOKEN이 비어 있으면(로컬 실행) 토큰 없이 허용한다. 쿠버네티스에서는 Secret dummy-token으로 넣는다.
@@ -20,10 +23,16 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 import blocking
+import price_alerts
 from db import get_db
 
 KST = timezone(timedelta(hours=9))
 router = APIRouter(prefix="/api/dummy", tags=["dummy"])
+
+# 더미 가격 급등락 알림 = detected_at이 같은 종목의 1분 이력(dummy_tickers) 시각과 같은 PRICE 알림
+# (price_alerts.check_minute가 그렇게 넣는다). dummy_tickers를 지우기 전에 찾아야 한다.
+DUMMY_PRICE_ALERT = ("a.alert_type IN ('PRICE_UP','PRICE_DOWN') AND EXISTS (SELECT 1 FROM dummy_tickers dt "
+                     "WHERE dt.market = a.market AND dt.collected_at = a.detected_at)")
 
 # 실제 시세는 손대지 않고, 더미 생성기가 만든 것만 지운다 (외래 키 순서대로)
 RESET_STEPS = [
@@ -31,6 +40,9 @@ RESET_STEPS = [
                             "WHERE a.alert_type = 'BLOCK'"),
     ("차단", "DELETE FROM blocks"),
     ("차단 알림", "DELETE FROM alerts WHERE alert_type = 'BLOCK'"),
+    ("더미 급등락 알림 처리 이력", "DELETE h FROM alert_history h JOIN alerts a ON a.alert_id = h.alert_id "
+                                   f"WHERE {DUMMY_PRICE_ALERT}"),
+    ("더미 급등락 알림", f"DELETE a FROM alerts a WHERE {DUMMY_PRICE_ALERT}"),
     ("거래", "DELETE FROM trades"),
     ("더미 1분 이력", "DELETE FROM dummy_tickers"),
     ("더미 현재가", "DELETE FROM dummy_prices"),
@@ -140,7 +152,9 @@ def save_dummy_prices(body: DummyPricesIn, conn=Depends(get_db)):
                      prev_closing_price = VALUES(prev_closing_price), change_rate = VALUES(change_rate),
                      level = VALUES(level), updated_at = VALUES(updated_at)""",
                 [(*r, now) for r in rows])
+            created = []
             if body.minute:
+                minute_at = now.replace(second=0)
                 cur.executemany(
                     """INSERT INTO dummy_tickers (market, dummy_price, prev_closing_price, change_rate, level,
                                                   collected_at)
@@ -148,19 +162,22 @@ def save_dummy_prices(body: DummyPricesIn, conn=Depends(get_db)):
                        ON DUPLICATE KEY UPDATE dummy_price = VALUES(dummy_price),
                          prev_closing_price = VALUES(prev_closing_price), change_rate = VALUES(change_rate),
                          level = VALUES(level)""",
-                    [(*r, now.replace(second=0)) for r in rows])
+                    [(*r, minute_at) for r in rows])
+                # 급등락 알림(주의·경고·위험)은 더미 가격 1분 이력으로 만든다
+                created = price_alerts.check_minute(cur, rows, minute_at)
         conn.commit()
     except Exception as e:
         conn.rollback()
         # 없는 종목 등 (외래 키 오류)
         raise HTTPException(400, f"저장 실패: {e}") from e
     return {"saved": len(rows), "minute": body.minute, "at": iso(now),
-            "levels": {r[0]: r[4] for r in rows}}
+            "levels": {r[0]: r[4] for r in rows}, "alerts_created": len(created)}
 
 
 @router.post("/reset", dependencies=[Depends(check_token)])
 def reset_dummy(conn=Depends(get_db)):
-    """이전 더미 데이터를 모두 지운다. 실제 시세·급등락/거래량 알림·사용자는 그대로 둔다."""
+    """이전 더미 데이터(더미 가격·거래·차단·차단 알림·더미 가격 급등락 알림)를 모두 지운다.
+    실제 시세·거래량 알림·replay로 만든 알림·사용자는 그대로 둔다."""
     counts = {}
     try:
         with conn.cursor() as cur:

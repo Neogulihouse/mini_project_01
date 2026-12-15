@@ -128,15 +128,18 @@ def get_or_create_staff(cur, name):
 ALERT_SELECT = """
 SELECT a.alert_id, a.market, a.alert_type, a.level, a.measured_value, a.status, a.detected_at,
        a.memo, a.user_id, u.user_name, s.staff_name,
-       (SELECT t.trade_price FROM tickers t
+       COALESCE(dt.dummy_price, (SELECT t.trade_price FROM tickers t
          WHERE t.market = a.market AND t.collected_at <= a.detected_at
-         ORDER BY t.collected_at DESC LIMIT 1) AS price,
-       (SELECT t.prev_closing_price FROM tickers t
+         ORDER BY t.collected_at DESC LIMIT 1)) AS price,
+       COALESCE(dt.prev_closing_price, (SELECT t.prev_closing_price FROM tickers t
          WHERE t.market = a.market AND t.collected_at <= a.detected_at
-         ORDER BY t.collected_at DESC LIMIT 1) AS prev_close
+         ORDER BY t.collected_at DESC LIMIT 1)) AS prev_close
 FROM alerts a
 LEFT JOIN users u ON u.user_id = a.user_id
 LEFT JOIN staff s ON s.staff_id = a.staff_id
+-- 더미 가격 급등락 알림은 그 1분 이력의 더미 가격을 보여 준다 (detector/price_alerts.py)
+LEFT JOIN dummy_tickers dt ON dt.market = a.market AND dt.collected_at = a.detected_at
+                          AND a.alert_type IN ('PRICE_UP', 'PRICE_DOWN')
 """
 
 

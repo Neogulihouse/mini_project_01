@@ -6,8 +6,8 @@
 --               staff, alerts, blocks, alert_history, cases,
 --               dummy_prices, dummy_tickers, latest_prices
 -- 실제 시세(tickers)와 더미 가격(dummy_*)은 따로 저장한다.
---   대시보드 시세 카드 = latest_prices(실제 빗썸 1초) / 급등락 알림 = tickers(실제 1분)
---   이상거래 차단 판정 = dummy_prices(더미)
+--   대시보드 시세 카드·종목 시세 = latest_prices(실제 빗썸 1초)·tickers(실제 1분)
+--   급등락 알림 = dummy_tickers(더미 1분) / 이상거래 차단 판정 = dummy_prices(더미)
 -- =====================================================================
 
 SET time_zone = '+09:00';
@@ -187,7 +187,7 @@ CREATE TABLE IF NOT EXISTS cases (
 
 -- ---------------------------------------------------------------------
 -- 11. dummy_prices : 종목별 '지금' 더미 가격 (종목당 1줄, 더미 생성기가 1초마다 덮어씀)
---     더미 가격 = 실제 전일 종가 x (1 ± 15~25%). 이상거래 차단 판정에만 쓴다 (대시보드에는 안 나옴)
+--     더미 가격 = 실제 전일 종가 x (1 ± 8~25%). 이상거래 차단 판정용 (시세 카드에는 안 나옴)
 --     쓰기: INSERT ... ON DUPLICATE KEY UPDATE
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dummy_prices (
@@ -203,7 +203,7 @@ CREATE TABLE IF NOT EXISTS dummy_prices (
 
 -- ---------------------------------------------------------------------
 -- 12. dummy_tickers : 더미 가격 1분 이력 (tickers와 같은 모양, 더미 생성기가 1분마다 추가)
---     dummy_prices가 오래됐을 때 판정 보조, 차단 원인 추적용
+--     급등락 알림 판정(detector/price_alerts.py), dummy_prices가 오래됐을 때 차단 판정 보조
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dummy_tickers (
   id                  BIGINT        NOT NULL AUTO_INCREMENT,
