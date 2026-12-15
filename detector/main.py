@@ -59,10 +59,13 @@ def prepare_dummy_schema():
         conn = get_connection()
         try:
             added = migrate.ensure_dummy_schema(conn)
+            closed = migrate.close_block_alerts(conn)
         finally:
             conn.close()
         if added:
             logging.getLogger("uvicorn.error").info("더미 가격 저장소 추가: %s", ", ".join(added))
+        if closed:
+            logging.getLogger("uvicorn.error").info("미처리로 남은 차단 알림 %d건을 조치 완료로 닫음", closed)
     except Exception as e:  # noqa: BLE001
         logging.getLogger("uvicorn.error").warning("더미 가격 저장소 확인 실패 (DB 확인 필요): %r", e)
 

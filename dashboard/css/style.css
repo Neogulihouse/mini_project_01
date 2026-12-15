@@ -72,8 +72,7 @@ button { font-family: inherit; cursor: pointer; }
 .chip.done { background: var(--green-soft); color: var(--green); }
 
 .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 16px; }
-.kpi { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 16px 22px; overflow: hidden; min-width: 0; }
-.kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); }
+.kpi { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; overflow: hidden; min-width: 0; }
 .kpi-label { color: var(--muted); font-size: 13px; font-weight: 500; padding-right: 48px; }
 .kpi-icon { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 10px; background: var(--bg-c); color: var(--c); display: grid; place-items: center; }
 .kpi-icon .ic { width: 19px; height: 19px; }
@@ -149,7 +148,7 @@ button { font-family: inherit; cursor: pointer; }
   .content { padding: 14px; }
   .market-row { grid-template-columns: 1fr; }
   .kpi-row { grid-template-columns: 1fr 1fr; gap: 10px; }
-  .kpi { padding: 14px 12px 12px 16px; }
+  .kpi { padding: 14px 12px 12px; }
   .kpi-icon { display: none; }
   .kpi-label { padding-right: 0; }
   .kpi-value { font-size: 26px; }

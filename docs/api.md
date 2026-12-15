@@ -116,6 +116,7 @@
 - `detail.price`, `detail.prev_close`: 알림 시각 직전 1분 시세
 - `user`: 차단 알림일 때 차단된 사용자, 나머지는 `null`. 차단 알림 `rule`은 `"user_001: 더미 가격이 위험 단계(±20%)인 종목에서 당일 누적 거래대금이 ..."`
 - `assignee`: 아직 아무도 처리하지 않았으면 `null` (화면: 미지정)
+- 차단 알림(`block`)은 차단과 동시에 서버가 `status: "done"`, `assignee: "시스템"`, 처리 이력 `자동 차단 (조치 완료)`로 닫는다 (차단 자체가 조치). 예전 버전이 미처리로 남긴 차단 알림은 detector 시작 때 같은 방식으로 닫는다.
 
 ## PATCH /api/alerts/{alert_id}
 알림 상세의 상태 변경·메모 저장. `alert_id`는 `ALT-0042`. 바뀐 알림 전체를 돌려준다(`GET /api/alerts` 한 건과 같은 모양).

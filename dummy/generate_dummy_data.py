@@ -246,7 +246,9 @@ def apply_handling(cur, rng, now, assignee):
         cur.execute("INSERT INTO staff (staff_name) VALUES (%s)", (assignee,))
         staff_id = cur.lastrowid
 
-    cur.execute("SELECT alert_id, alert_type, detected_at FROM alerts WHERE detected_at <= %s ORDER BY alert_id",
+    # BLOCK 알림은 차단과 동시에 조치 완료로 닫히므로 (blocking.process_trade) 아직 열린 알림만 처리한다
+    cur.execute("SELECT alert_id, alert_type, detected_at FROM alerts "
+                "WHERE detected_at <= %s AND status = 'OPEN' ORDER BY alert_id",
                 (now - timedelta(minutes=HANDLE_AFTER_MIN),))
     counts = Counter()
     for a in cur.fetchall():

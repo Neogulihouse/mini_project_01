@@ -79,3 +79,34 @@ def ensure_dummy_schema(conn):
                     raise
     conn.commit()
     return added
+
+
+def close_block_alerts(conn):
+    """예전 버전이 '미처리'로 남긴 BLOCK 알림 중 실제로 차단된 것(blocks 행이 있음)을 '조치 완료'로 닫는다.
+
+    차단은 서버가 바로 조치하므로 지금은 BLOCK 알림을 처음부터 RESOLVED로 만든다 (blocking.process_trade).
+    반환: 닫은 알림 수
+    """
+    from blocking import SYSTEM_ACTOR
+    with conn.cursor() as cur:
+        cur.execute("""SELECT a.alert_id AS id, b.started_at AS at FROM alerts a
+                       JOIN blocks b ON b.alert_id = a.alert_id
+                       WHERE a.alert_type = 'BLOCK' AND a.status IN ('OPEN', 'CHECKING')""")
+        rows = [(r["id"], r["at"]) if isinstance(r, dict) else (r[0], r[1]) for r in cur.fetchall()]
+        if not rows:
+            return 0
+        cur.execute("SELECT staff_id FROM staff WHERE staff_name = %s LIMIT 1", (SYSTEM_ACTOR,))
+        row = cur.fetchone()
+        if row:
+            staff_id = row["staff_id"] if isinstance(row, dict) else row[0]
+        else:
+            cur.execute("INSERT INTO staff (staff_name) VALUES (%s)", (SYSTEM_ACTOR,))
+            staff_id = cur.lastrowid
+        for alert_id, at in rows:
+            cur.execute("""UPDATE alerts SET status = 'RESOLVED', closed_at = %s,
+                                  staff_id = COALESCE(staff_id, %s)
+                           WHERE alert_id = %s AND status IN ('OPEN', 'CHECKING')""", (at, staff_id, alert_id))
+            cur.execute("INSERT INTO alert_history (alert_id, action, actor, created_at) "
+                        "VALUES (%s, '자동 차단 (조치 완료)', %s, %s)", (alert_id, SYSTEM_ACTOR, at))
+    conn.commit()
+    return len(rows)

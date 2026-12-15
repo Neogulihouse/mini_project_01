@@ -20,6 +20,8 @@ AVG_DAYS = 7
 # [미결정] 차단 알림의 단계 라벨. 정해지면 이 값만 바꾼다.
 BLOCK_ALERT_LEVEL = "DANGER"
 BLOCK_MARKET_LEVEL = "DANGER"  # 이 단계 종목에서만 차단한다
+# 차단은 서버가 바로 조치하므로 BLOCK 알림은 '조치 완료'로 만든다 (담당자·처리 이력 이름)
+SYSTEM_ACTOR = "시스템"
 # 더미 가격 유효 시간: dummy_prices가 거래 시각과 이만큼 넘게 차이 나면 오래된 값으로 본다
 DUMMY_MAX_AGE = timedelta(seconds=int(os.environ.get("DUMMY_MAX_AGE_SEC", "10")))
 # dummy_prices가 오래됐을 때 dummy_tickers(1분 이력)에서 거래 시각 직전 이 시간 안의 값을 쓴다
@@ -174,13 +176,16 @@ def process_trade(cur, user, market, ask_bid, amount, at):
         return result
 
     # 3) 기준 도달 → 이 거래는 거절, BLOCK 알림 + 10분 차단
+    #    차단 자체가 조치이므로 알림은 바로 '조치 완료'(RESOLVED)로 닫는다
     cur.execute(
         """INSERT INTO alerts (market, user_id, alert_type, level, measured_value, status,
-                               detected_at, due_at)
-           VALUES (%s, %s, 'BLOCK', %s, %s, 'OPEN', %s, %s)""",
-        (market, user_id, BLOCK_ALERT_LEVEL, round(ratio_pct, 4), at, at + SLA),
+                               staff_id, detected_at, due_at, closed_at)
+           VALUES (%s, %s, 'BLOCK', %s, %s, 'RESOLVED', %s, %s, %s, %s)""",
+        (market, user_id, BLOCK_ALERT_LEVEL, round(ratio_pct, 4), system_staff_id(cur), at, at + SLA, at),
     )
     alert_id = cur.lastrowid
+    cur.execute("INSERT INTO alert_history (alert_id, action, actor, created_at) "
+                "VALUES (%s, '자동 차단 (조치 완료)', %s, %s)", (alert_id, SYSTEM_ACTOR, at))
     ended_at = at + BLOCK_DURATION
     cur.execute(
         """INSERT INTO blocks (user_id, market, alert_id, today_amount, threshold_amount,
@@ -198,6 +203,16 @@ def process_trade(cur, user, market, ask_bid, amount, at):
         block={"block_id": block_id, "alert_id": alert_id, "market": market, "ended_at": ended_at},
     )
     return result
+
+
+def system_staff_id(cur):
+    """자동 차단 담당자(staff '시스템') id. 없으면 만든다."""
+    cur.execute("SELECT staff_id FROM staff WHERE staff_name = %s LIMIT 1", (SYSTEM_ACTOR,))
+    row = cur.fetchone()
+    if row:
+        return row["staff_id"]
+    cur.execute("INSERT INTO staff (staff_name) VALUES (%s)", (SYSTEM_ACTOR,))
+    return cur.lastrowid
 
 
 def release_blocks(cur, user_id, market, at):
