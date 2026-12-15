@@ -275,8 +275,7 @@ textarea.input { height: auto; padding: 10px 12px; width: 100%; resize: vertical
 .mkt-btn.on { border: 2px solid var(--accent); padding: 15px 17px; background: var(--accent-soft); }
 
 .svc-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
-.svc { padding: 16px 18px; border-top: 4px solid var(--green); }
-.svc.slow { border-top-color: var(--amber); } .svc.down { border-top-color: var(--red); }
+.svc { padding: 16px 18px; }
 .svc-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .svc-name { font-weight: 700; overflow-wrap: anywhere; }
 .svc-role { font-size: 12px; margin: 4px 0 8px; }

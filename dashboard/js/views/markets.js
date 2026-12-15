@@ -6,6 +6,7 @@ import { el, clear, append, chip, fmtDate, won, pct, compact, STAGE, MARKET_NAME
 export async function mount(root, ctx) {
   let sel = MARKETS[0];
   let markets = [], alive = true, token = 0, mockM = false, mockH = false;
+  let drawnKey = "";  // 마지막으로 그린 일자별 시세(종목+데이터). 같으면 다시 그리지 않는다
 
   const tabs = el("section", "market-row tabs", null, { "aria-label": "종목 선택" });
   const info = el("section", "kpi-row mk-info", null, { "aria-label": "선택 종목 요약" });
@@ -53,15 +54,19 @@ export async function mount(root, ctx) {
     append(info, c1, c2, c3, c4);
   }
 
-  async function loadHistory() {
+  // quiet: 1초 주기 새로고침. 표를 비우지 않고, 데이터가 바뀐 경우에만 다시 그린다 (스크롤·높이 흔들림 방지)
+  async function loadHistory(quiet) {
     const my = ++token;
-    clear(tt.tbody); tt.tbody.appendChild(el("tr")).appendChild(loading());
+    if (!quiet) { drawnKey = ""; clear(tt.tbody); tt.tbody.appendChild(el("tr")).appendChild(loading()); }
     const r = await getJSON("/api/markets/" + encodeURIComponent(sel) + "/history?days=7", () => buildHistory(sel));
     if (!alive || my !== token) return;
     mockH = r.source === "mock"; ctx.setStatus(mockM || mockH);
     const hist = r.data;
     const m = markets.find(x => x.market === sel);
     let base = m && m.prev_closing_price > 0 ? m.prev_closing_price : 0;
+    const key = sel + "|" + base + "|" + JSON.stringify(hist);
+    if (key === drawnKey) return;
+    drawnKey = key;
     pnote.textContent = "";
     if (!base) {
       const valid = hist.filter(h => h.close > 0);
@@ -86,14 +91,14 @@ export async function mount(root, ctx) {
     });
   }
 
-  async function load() {
+  async function load(quiet) {
     const r = await getJSON("/api/markets", "markets");
     if (!alive) return;
     markets = r.data; mockM = r.source === "mock";
     if (!markets.some(m => m.market === sel) && markets.length) sel = markets[0].market;
     drawTabs(); drawInfo();
-    await loadHistory();
+    await loadHistory(quiet);
   }
-  await load();
-  return { refresh: load, destroy() { alive = false; } };
+  await load(false);
+  return { refresh: () => load(true), destroy() { alive = false; } };
 }
