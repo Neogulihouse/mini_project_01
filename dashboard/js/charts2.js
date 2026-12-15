@@ -15,9 +15,16 @@ export function responsive(container, draw) {
     if (Math.abs(w - last) < 6) return;
     last = w; clear(container); draw(w);
   }
+  // 같은 칸에 다시 그리면 이전 감시를 끊는다 (안 끊으면 예전 데이터로 다시 그리는 감시가 계속 쌓인다)
+  if (container._stopResize) container._stopResize();
   run();
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(run).observe(container);
-  else window.addEventListener("resize", run);
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(run); ro.observe(container);
+    container._stopResize = () => ro.disconnect();
+  } else {
+    window.addEventListener("resize", run);
+    container._stopResize = () => window.removeEventListener("resize", run);
+  }
 }
 
 function root(container, w, h, label) {

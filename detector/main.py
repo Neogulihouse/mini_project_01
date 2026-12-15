@@ -45,6 +45,9 @@ async def add_pod_header(request, call_next):
     """어떤 Pod가 응답했는지 헤더로 알려준다 (HPA로 Pod가 늘어나는 걸 보여줄 때 사용)."""
     response = await call_next(request)
     response.headers["X-Pod-Name"] = POD_NAME
+    # 화면 파일(js/css/html)은 매번 바뀌었는지 확인하게 한다 (예전 JS가 캐시에 남지 않게)
+    if not request.url.path.startswith(("/api", "/health", "/docs", "/openapi")):
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
